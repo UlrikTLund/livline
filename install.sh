@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Livline-PC installationsscript (Ubuntu 26.04 LTS)
-INSTALL_VER="4.97"
+INSTALL_VER="4.98"
 # Brug:  sudo bash install.sh
 # Forudsætning: livline_bot.py ligger i samme mappe.
 #
@@ -86,8 +86,27 @@ if [[ -n "$UPDATE_URL" ]]; then
     echo "/opdater kræver den OFFENTLIGE nøgle (opdater.pub), så maskinen kan"
     echo "kontrollere, at en ny version er underskrevet af dig. Den ligger"
     echo "typisk på din USB-nøgle. Uden den slås /opdater fra."
-    read -rp "  Sti til opdater.pub (enter = slå /opdater fra): " NOEGLEFIL
-    if [[ -z "$NOEGLEFIL" ]]; then
+    # VED GENKØRSEL MÅ ET ENTER IKKE SLÅ /opdater FRA.
+    #
+    # Spørgsmålet var skrevet til en NY maskine, hvor et tomt svar rimeligt
+    # betyder "jeg har ingen nøgle". På en maskine i DRIFT, hvor nøglen
+    # allerede ligger, betød samme tryk, at signeringen blev slået fra —
+    # på en maskine i en fremmed stue, uden at nogen havde bedt om det.
+    #
+    # Nu afhænger spørgsmålet af, hvad der faktisk ligger på maskinen.
+    # Se også #107: install nægter at kopiere en fil over sig selv, så den,
+    # der svarede "/etc/livline/opdater.pub", fik scriptet til at stoppe
+    # midt i en installation. Begge fælder havde samme rod — spørgsmålet
+    # gik ud fra, at maskinen var ny.
+    if [[ -f /etc/livline/opdater.pub ]]; then
+        echo "  (Der ligger allerede en nøgle på maskinen. ENTER beholder den.)"
+        read -rp "  Sti til opdater.pub (enter = behold den, der ligger der): " NOEGLEFIL
+    else
+        read -rp "  Sti til opdater.pub (enter = slå /opdater fra): " NOEGLEFIL
+    fi
+    if [[ -z "$NOEGLEFIL" && -f /etc/livline/opdater.pub ]]; then
+        echo "  beholder den nøgle, der allerede ligger på maskinen ✔"
+    elif [[ -z "$NOEGLEFIL" ]]; then
         echo "  /opdater SLÅS FRA — ingen nøgle angivet."
         echo "  Maskinen opdateres i stedet i hånden over Tailscale."
         UPDATE_URL=""
@@ -261,29 +280,93 @@ echo "-- Skriver konfiguration..."
 # eller en backslash ("Mor's PC" er harmløst, 'Farmors "Livline"' er ikke)
 # ville ellers ødelægge filen — og appen ville ikke starte, uden at det
 # stod noget sted, hvorfor.
+#
+# INSTALL.SH EJER OTTE FELTER. ALT ANDET I FILEN RØRER DEN IKKE.
+#
+# Her blev filen før skrevet HELT forfra. Appen kender 23 felter; de 15,
+# install.sh ikke skriver, forsvandt ved hver genkørsel — og fire af dem
+# kan ikke genskabes af koden, for de beskriver noget uden for maskinen:
+#
+#   betjening  knapper eller skrivefelt — om der overhovedet ER svartaster
+#   svar       hvad maskinen sender
+#   taster     hvilken tast der sender hvad — altså hvad der står på papiret
+#   nat        hvornår skærmen slukker i netop den stue
+#
+# Hvad det kostede: en maskine, sat til skrivefelt, blev ved en genkørsel
+# til en knap-maskine igen. Den starter, den virker — den er bare blevet
+# en anden maskine. Og på en maskine med dækken ville tasterne falde
+# tilbage til standarden, mens papiret sagde noget andet.
+#
+# Og de to værktøjer trak hver sin vej: livline-vis (og /vis hjemmefra)
+# skriver "betjening" IND i filen; install.sh tog det UD igen. To rigtige
+# mekanismer, der ikke kendte hinanden — tredje gang samme mønster blev
+# fundet den 20.10.2026.
+#
+# DEN GAMLE BEGRUNDELSE STÅR VED MAGT, MEN KUN SÅ LANGT DEN RÆKKER:
+# udseendet (tema, skrift, linjebredde) hører til i programmets
+# standardværdier, så hele flåden ser ens ud. Men betjening, svar, taster
+# og nat må netop IKKE være ens — det er dem, der gør to maskiner
+# forskellige.
+#
+# FILEN SKRIVES AF PYTHON, IKKE MED > FRA SKALLEN. En omdirigering tømmer
+# filen, FØR python starter — så ville der ikke være noget at bevare.
+# Skrivningen er atomisk (.tmp og et navneskift), så et strømsvigt midt i
+# den ikke kan efterlade en halv config.
 MACHINE_NAME="$MACHINE_NAME" MODE="$MODE" UPDATE_URL="$UPDATE_URL" \
-TOKEN="$TOKEN" ADMIN_ID="$ADMIN_ID" python3 - > /etc/livline/config.json <<'PYEOF'
-import json, os
-print(json.dumps({
-    "token": os.environ["TOKEN"],
-    "admin_chat_id": int(os.environ["ADMIN_ID"]),
-    "machine_name": os.environ["MACHINE_NAME"],
-    "mode": os.environ["MODE"],
-    "media_dir": "/var/lib/livline/media",
-    "whitelist_path": "/var/lib/livline/whitelist.json",
-    "update_url": os.environ["UPDATE_URL"],
-    # DAGSLYSSTYRKEN SKRIVES MED (4.96), selv om appen har samme
-    # standard. Grunden er ikke teknisk, men menneskelig: en indstilling,
-    # der ikke står i filen, findes ikke for den, der åbner filen. Og den
-    # her SKAL kunne findes — viser en stue sig lysere end forventet,
-    # rettes tallet her og maskinen genstartes. Det er forskellen på en
-    # linje og en køretur.
-    #
-    # 30 er målt, ikke valgt: fire maskiner har kørt på 2093 af 6818 =
-    # 30,7 % gennem 13.370 målinger, og de er set på i en uge. Før satte
-    # ingen tallet — det var hvad Ubuntu efterlod panelet på.
-    "lysstyrke": 30,
-}, ensure_ascii=False, indent=4))
+TOKEN="$TOKEN" ADMIN_ID="$ADMIN_ID" python3 - <<'PYEOF'
+import json, os, pathlib, sys
+
+os.umask(0o077)          # tokenen må ikke ligge læsbar et øjeblik
+STI = pathlib.Path("/etc/livline/config.json")
+
+# LÆS DET, DER LIGGER. Er filen ulæselig, begynder vi forfra — men vi
+# SIGER det. En ødelagt config, der forsvinder i tavshed, ville tage
+# maskinens egen opsætning med sig uden at nogen opdagede det.
+cfg = {}
+if STI.exists():
+    try:
+        cfg = json.loads(STI.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError("config.json er ikke et objekt")
+        print("   beholder den opsætning, der allerede står i config.json",
+              file=sys.stderr)
+    except Exception as e:
+        print(f"   ADVARSEL: config.json kunne ikke læses ({e}).",
+              file=sys.stderr)
+        print("   Der skrives en ny. Tidligere opsætning er IKKE bevaret.",
+              file=sys.stderr)
+        cfg = {}
+
+# DE FEM, DER LIGE ER SPURGT OM. De skal vinde over det, der stod i filen
+# — det er netop derfor, der blev spurgt.
+cfg["token"] = os.environ["TOKEN"]
+cfg["admin_chat_id"] = int(os.environ["ADMIN_ID"])
+cfg["machine_name"] = os.environ["MACHINE_NAME"]
+cfg["mode"] = os.environ["MODE"]
+cfg["update_url"] = os.environ["UPDATE_URL"]
+
+# DE TRE, DER KUN SÆTTES, HVIS DE MANGLER.
+#
+# DAGSLYSSTYRKEN SKRIVES MED (4.96), selv om appen har samme standard.
+# Grunden er ikke teknisk, men menneskelig: en indstilling, der ikke står
+# i filen, findes ikke for den, der åbner filen. Og den her SKAL kunne
+# findes — viser en stue sig lysere end forventet, rettes tallet her og
+# maskinen genstartes. Det er forskellen på en linje og en køretur.
+#
+# 30 er målt, ikke valgt: fire maskiner har kørt på 2093 af 6818 = 30,7 %
+# gennem 13.370 målinger, og de er set på i en uge. Før satte ingen
+# tallet — det var hvad Ubuntu efterlod panelet på.
+#
+# Og NETOP derfor må en genkørsel ikke sætte den tilbage til 30, hvis
+# nogen har rettet den for en lys stue. Derfor setdefault og ikke "=".
+cfg.setdefault("media_dir", "/var/lib/livline/media")
+cfg.setdefault("whitelist_path", "/var/lib/livline/whitelist.json")
+cfg.setdefault("lysstyrke", 30)
+
+tmp = STI.with_suffix(".tmp")
+tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=4) + "\n",
+               encoding="utf-8")
+tmp.replace(STI)
 PYEOF
 python3 -c 'import json,sys; json.load(open("/etc/livline/config.json"))' || {
     echo "FEJL: config.json blev ikke gyldig JSON — installation afbrudt."; exit 1; }
@@ -299,8 +382,20 @@ chmod 640 /etc/livline/config.json
 # kunne ændres af root: kunne kiosk-brugeren skrive i den, kunne han
 # udskifte den med sin egen og dermed godkende sin egen kode.
 if [[ -n "$NOEGLEFIL" ]]; then
-    install -o root -g root -m 644 "$NOEGLEFIL" /etc/livline/opdater.pub
-    echo "   opdater.pub lagt på maskinen — /opdater kræver underskrift ✔"
+    # #107: install NÆGTER at kopiere en fil over sig selv og svarer
+    # "are the same file". Med set -e stoppede hele scriptet dér — midt i
+    # en installation på en maskine i drift. Og svaret var helt rimeligt:
+    # man peger på den nøgle, man ved ligger rigtigt.
+    #
+    # -ef er sand, når de to stier er SAMME fil — også gennem et symlink
+    # eller en anden sti til det samme sted. En sammenligning på navnet
+    # ville ikke fange det.
+    if [[ "$NOEGLEFIL" -ef /etc/livline/opdater.pub ]]; then
+        echo "   opdater.pub er allerede den fil, der ligger på maskinen — intet kopieret ✔"
+    else
+        install -o root -g root -m 644 "$NOEGLEFIL" /etc/livline/opdater.pub
+        echo "   opdater.pub lagt på maskinen — /opdater kræver underskrift ✔"
+    fi
 elif [[ -f /etc/livline/opdater.pub ]]; then
     echo "   opdater.pub lå der i forvejen — beholdt"
 else
@@ -348,7 +443,7 @@ fi
 echo "-- Opretter start-script med auto-genstart..."
 # RUN_VER (inde i run.sh nedenfor) FØLGER IKKE APPEN AUTOMATISK.
 #
-# Den hæves kun, når run.sh FAKTISK er ændret. v4.97 rørte kun
+# Den hæves kun, når run.sh FAKTISK er ændret. v4.97 og v4.98 rørte kun
 # livline_bot.py, så run.sh skal være byte-identisk med 4.96's — og en
 # maskine, der melder RUN_VER 4.96, har derfor et korrekt og
 # tidssvarende run.sh. Hævede vi tallet alligevel, ville enhver maskine
@@ -363,6 +458,34 @@ echo "-- Opretter start-script med auto-genstart..."
 # Opdaget 15.10.2026, fordi md5sum af run.sh på maskine 04 ikke
 # stemte med 01's efter en genkørsel. En kommentar inde i en heredoc
 # er ikke en kommentar; den er indhold.
+# HVOR gsettings-LINJERNE I run.sh LANDER — MÅLT 21.10.2026.
+#
+# Nedenfor i run.sh står en række "gsettings set ..." uden sudo. Det ser
+# ud som en forglemmelse, fordi install.sh kræver root (linje 14), og ét
+# andet sted i scriptet står der udtrykkeligt "sudo -u $KIOSK_USER
+# gsettings". Mistanken er rimelig — og den er forkert.
+#
+# De linjer er en del af RUN.SH, ikke af install.sh. run.sh køres af
+# kiosk-brugerens autostart, så gsettings skriver i HENDES database. Det
+# ene sted med "sudo -u" står uden for denne heredoc, hvor scriptet
+# virkelig er root — derfor den forskel.
+#
+# MÅLT PÅ MASKINE 04:
+#   kiosk: ''         <- vores indstilling
+#   root:  'Super'    <- standarden, urørt
+# Havde de landet hos root, ville det have været omvendt.
+#
+# SÅDAN MÅLES DET, hvis tvivlen kommer igen: vælg en indstilling, hvis
+# STANDARDVÆRDI er en ANDEN end den, vi sætter. Første forsøg brugte
+# enable-hot-corners, som i forvejen er false i Ubuntu — den prøve kunne
+# ikke fejle og målte derfor ingenting.
+#
+#   DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus \
+#       gsettings get org.gnome.mutter overlay-key
+#   sudo gsettings get org.gnome.mutter overlay-key
+#
+# OG EN SIDEGEVINST VED AT DE LIGGER I run.sh: de sættes ved HVER start.
+# Har nogen rodet med dem, er de tilbage efter næste genstart.
 cat > /opt/livline/run.sh <<'EOF'
 #!/usr/bin/env bash
 # RUN_VER — VERSIONEN AF DENNE FIL (4.96).
@@ -1434,6 +1557,562 @@ WIFIEOF
 chmod 755 /usr/local/bin/livline-wifi
 echo "   livline-wifi lagt på maskinen ✔"
 
+echo "-- Netstikket: et WiFi kan lægges ind med et USB-stik..."
+# HVORFOR DEN FINDES: /wifi kræver internet for at nå frem. En maskine uden
+# net kan altså ikke få net. Den anden vej ind — tekstskærmen — kræver
+# administrator-kodeordet, og kiosk-brugeren har fuld sudo; at give en
+# pårørende den vej er at give dem hele maskinen. Se netstik/LAES-MIG.md.
+#
+# Tre dele: et program, en udev-regel der ser stikket, og en systemd-
+# tjeneste der kører programmet. Programmet rører IKKE livline_bot.py.
+cat > /usr/local/sbin/livline-netstik <<'NETSTIKEOF'
+#!/usr/bin/env bash
+# Lægger et WiFi ind på maskinen ud fra en fil på et USB-stik.
+#
+# HVORFOR DEN FINDES
+#
+# /wifi-kommandoerne kræver internet for at nå frem. En maskine uden net
+# kan altså ikke få net. Det er det ene hul, fjernadgang principielt ikke
+# kan lukke — og det er ikke teoretisk: familien skifter udbyder, og de
+# vil måske have maskinen med i sommerhuset.
+#
+# Den eneste anden vej ind var tekstskærmen (Ctrl+Alt+F3). Den VIRKER —
+# målt 20.10.2026 — men den kræver administrator-kodeordet, og
+# kiosk-brugeren har fuld sudo. At give en pårørende den vej er at give
+# dem hele maskinen: config.json med bot-tokenen, historikken,
+# whitelisten. Og en tekstskærm er ikke en halv Livline; det er en hel
+# computer, og det kan man ikke skjule for den, der står og kigger.
+#
+# DERFOR DETTE: en dør, der kun fører ét sted hen. To linjer læses, ét
+# kald til nmcli. Der er ingen menu, ingen skærm, ingen gren, hvor man
+# kan ende et andet sted — fordi der ikke ER noget andet.
+#
+# DEN RØRER IKKE APPEN. livline_bot.py er uændret. Der er ikke lagt noget
+# nyt i vejen for svartasterne, som er det ene, der skal virke.
+#
+# DEN TILFØJER, DEN SKIFTER IKKE. NetworkManager gemmer flere net og
+# vælger selv det, der er i nærheden — så sommerhusets net lægges ind
+# dér, og maskinen hopper tilbage på hjemmets, når de kommer hjem. Begge
+# bliver liggende. Reglen i livline-wifi om, at der kun må findes ÉN måde
+# at SKIFTE net på, er derfor ikke brudt.
+#
+# UNDTAGELSEN: står maskinen slet ikke på et trådløst net, kobles der på
+# med det samme. Man kan ikke smide maskinen af et net, den ikke er på.
+#
+# ÆRLIGT OM GRÆNSEN: koden gives videre til nmcli som et argument, og i
+# det sekund kan den ses i maskinens proces-liste af en, der kigger
+# samtidig. Det er samme grænse som livline-wifi, og den står skrevet dér
+# af samme grund: en kommentar, der lover for meget, er farligere end
+# ingen kommentar.
+#
+# KALDES AF: /etc/systemd/system/livline-netstik@.service, som startes af
+# /etc/udev/rules.d/99-livline-netstik.rules, når et stik med navnet
+# LIVLINE sættes i. Argumentet er enhedens navn, fx sdb1.
+
+set -euo pipefail
+
+DEV="${1:?brug: livline-netstik <enhed>, fx sdb1}"
+# ENHEDSNAVNET SKAL SE UD SOM ET ENHEDSNAVN.
+#
+# Det kommer fra systemd, som har det fra udev — så det er ikke noget, en
+# fremmed kan skrive. Men navnet bruges til at bygge både en sti og en
+# monteringskommando, og en kontrol, der er overflødig i dag, koster én
+# linje og holder, hvis nogen en dag kalder programmet i hånden.
+if [[ ! "$DEV" =~ ^[a-zA-Z0-9]+$ ]]; then
+    log "ugyldigt enhedsnavn afvist: $DEV"
+    exit 1
+fi
+# ET MONTERINGSPUNKT PR. ENHED.
+#
+# Her stod først /run/livline-netstik for alle. To stik i samtidig — eller
+# et stik, der tages ud og sættes i igen, mens den forrige kørsel stadig
+# venter — ville betyde, at to kørsler brugte SAMME mappe. Den ene ville
+# afmontere under den anden midt i en skrivning.
+#
+# Fundet ved gennemgangen 20.10.2026, før udrulning. Det er ikke set ske,
+# men det er den slags, der sker én gang hos en familie og aldrig kan
+# genskabes bagefter.
+MNT="/run/livline-netstik/$DEV"
+FIL=net.txt
+VENT=60                      # sekunder vi venter på, at nettet kommer op
+
+log() { logger -t livline-netstik -- "$*"; }
+
+# KODEN MÅ ALDRIG I LOGGEN. Alt herunder logger SSID, aldrig $KODE.
+log "stik sat i: /dev/$DEV"
+
+# ------------------------------------------------------------------ montering
+#
+# nosuid,nodev,noexec: stikket kommer udefra og skal behandles som data,
+# ikke som noget, maskinen må køre. umask=0077: filen skal ikke kunne
+# læses af andre, mens den er monteret.
+#
+# Kun vfat og exfat. Et ukendt filsystem er kerne-kode, der kører på
+# indhold, en fremmed har lavet — og det er en større dør end den, vi er
+# ved at bygge.
+mkdir -p "$MNT"
+MONTERET=0
+for FS in vfat exfat; do
+    if mount -t "$FS" -o rw,nosuid,nodev,noexec,noatime,umask=0077 \
+             "/dev/$DEV" "$MNT" 2>/dev/null; then
+        MONTERET=1; break
+    fi
+done
+if [ "$MONTERET" -eq 0 ]; then
+    log "kunne ikke montere /dev/$DEV (hverken vfat eller exfat)"
+    exit 1
+fi
+trap 'umount "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true' EXIT
+
+# MANGLER FILEN, LÆGGES DEN TILBAGE.
+#
+# Fundet 20.10.2026: Ulrik slettede indholdet af stikket ved et uheld. Det
+# kan lige så godt ske for et familiemedlem — og så stod de med et stik,
+# der ikke gjorde noget, og ingen måde at finde ud af hvorfor.
+#
+# Nu er en tom pind ikke en blindgyde: sæt den i, og skabelonen er der
+# igen. Maskinen er det eneste sted, teksten ALTID findes.
+#
+# Der skrives KUN, når filen mangler. En udfyldt fil må aldrig overskrives.
+if [ ! -f "$MNT/$FIL" ]; then
+    log "ingen $FIL på stikket — lægger en ny skabelon på"
+    if cat > "$MNT/$FIL" <<'SKABELON' 2>/dev/null
+net:
+kode:
+
+Skriv jeres trådløse net og kode ovenfor, og gem filen.
+
+Navnet skal staves præcis som det står — der er forskel på
+store og små bogstaver.
+
+Sæt stikket i computeren og lad det sidde i TO MINUTTER.
+Tag det ud og åbn filen igen. Nederst står der, hvordan det gik.
+SKABELON
+    then
+        sync 2>/dev/null || true
+        log "skabelon lagt på stikket"
+    else
+        log "KUNNE IKKE SKRIVE SKABELONEN — er stikket skrivebeskyttet?"
+    fi
+    exit 0
+fi
+
+# ------------------------------------------------------------------ læsning
+#
+# Der læses KUN to felter. Alt andet i filen ignoreres — også det, vi selv
+# skrev sidste gang. tr -d '\r' fjerner Windows-linjeskift; uden den ville
+# et navn skrevet på en Windows-pc få et usynligt tegn med, og nettet
+# ville "ikke kunne findes" uden at nogen kunne se hvorfor.
+SSID=$(sed -n 's/^[[:space:]]*net:[[:space:]]*//p'  "$MNT/$FIL" | head -1 | tr -d '\r')
+KODE=$(sed -n 's/^[[:space:]]*kode:[[:space:]]*//p' "$MNT/$FIL" | head -1 | tr -d '\r')
+#
+# MELLEMRUM BAGI KLIPPES VÆK — OGSÅ PÅ KODEN.
+#
+# sed ovenfor fjerner mellemrum FORAN. Bagved er sværere at se og værre
+# at fejle på: en telefon sætter selv et mellemrum efter et ord, og en
+# pårørende, der skriver koden på sin mobil, får det med uden at kunne se
+# det. Maskinen ville så prøve med en kode, der ikke passer, svare "det er
+# oftest koden" — og de ville skrive præcis det samme igen.
+#
+# PRISEN: en WiFi-kode MÅ slutte på et mellemrum, og sådan en ville ikke
+# virke her. Det sker nærmest aldrig; et telefon-mellemrum sker hele
+# tiden. Byttehandlen er bevidst, og den står her, så den kan laves om,
+# hvis en familie en dag har netop sådan en kode.
+SSID="${SSID%"${SSID##*[![:space:]]}"}"
+KODE="${KODE%"${KODE##*[![:space:]]}"}"
+
+# ------------------------------------------------------------------ svar
+#
+# Skrives i almindeligt dansk. Den, der læser det, står i en stue og er
+# ikke teknisk — en fejlkode hjælper ingen.
+#
+# $2 = "slet" blanker kodelinjen. Det sker KUN, når forbindelsen er
+# bekræftet: blev koden tastet forkert, skal den stå der, så den kan
+# rettes i stedet for skrives forfra.
+#
+# SLETNINGEN ER RYDDELIGHED, IKKE SIKKERHED. En WiFi-kode kan kun bruges
+# inden for rækkevidde af netop den router, og på de fleste hjemmeroutere
+# står koden trykt på undersiden. Og det er FILEN, der bliver tom — et
+# USB-stik flytter rundt på sine data internt, så de gamle bytes kan ligge
+# tilbage et sted, man ikke kan se. Det skal ikke loves væk.
+svar() {
+    local tekst="$1" hvad="${2:-behold}" kodelinje="kode: $KODE"
+    [ "$hvad" = "slet" ] && kodelinje="kode:"
+    #
+    # SVARET SKAL BÆRE ET TIDSPUNKT. Fundet 20.10.2026: rettes netnavnet i
+    # filen uden at stikket sættes i igen, står det GAMLE svar stadig under
+    # det NYE navn. Så sidder man med en besked, der handler om noget andet,
+    # end der står lige over den — og tror den gælder.
+    #
+    # Et klokkeslæt gør et gammelt svar synligt gammelt. Det koster én linje
+    # og fjerner en fejl, man ellers ikke kan se.
+    #
+    # ET MISLYKKET SKRIV MÅ IKKE VÆRE EN KRYPTISK LINJE I LOGGEN.
+    # Målt 20.10.2026: stikket blev taget ud, før svaret skulle skrives,
+    # og loggen sagde kun "Inddata/uddata-fejl". Det er ubrugeligt for
+    # den, der leder efter grunden bagefter.
+    if ! {
+        printf 'net: %s\n' "$SSID"
+        printf '%s\n' "$kodelinje"
+        printf '\nSvar fra computeren %s:\n' "$(date '+%d.%m.%Y kl. %H.%M')"
+        printf '%s\n' "$tekst"
+    } > "$MNT/$FIL.ny" 2>/dev/null; then
+        log "KUNNE IKKE SKRIVE SVARET — stikket er sandsynligvis taget ud for tidligt"
+        return 0
+    fi
+    mv "$MNT/$FIL.ny" "$MNT/$FIL" 2>/dev/null || {
+        log "KUNNE IKKE SKRIVE SVARET — stikket er sandsynligvis taget ud for tidligt"
+        return 0
+    }
+    sync 2>/dev/null || true
+    log "svar skrevet: $tekst"
+    return 0
+}
+
+if [ -z "$SSID" ]; then
+    svar "Der står ikke noget netnavn i filen. Skriv nettets navn efter \"net:\" og sæt stikket i igen."
+    exit 0
+fi
+
+# ------------------------------------------------------- er der INTERNET?
+#
+# AT VÆRE PÅ ET NET ER IKKE DET SAMME SOM AT HAVE INTERNET, og forskellen
+# kostede 20 minutter den 20.10.2026 (#113). Maskinen sad koblet på
+# nødnettet — NetworkManager meldte forbindelsen aktiv, adressen var på
+# plads — og den kunne ikke slå et eneste navn op:
+#
+#   [Errno -3] Temporary failure in name resolution
+#
+# Havde vi der skrevet "maskinen er på" og slettet koden fra stikket,
+# havde familien fået besked om, at det lykkedes, mens maskinen stod
+# fuldstændig afskåret. Det er den værste slags fejl: en grøn melding på
+# noget, der ikke virker.
+#
+# nmcli svarer full, limited, portal, none eller unknown. Kun "full" er
+# internet. Kan NetworkManager ikke svare — tjekket kan være slået fra —
+# siger vi DET i stedet for at gætte.
+#
+# Der prøves nogle gange, fordi tilstanden lige efter en opkobling kan
+# være "limited" et øjeblik, før den sætter sig.
+internet() {
+    local i svar=""
+    for ((i = 0; i < 5; i++)); do
+        svar=$(nmcli networking connectivity check 2>/dev/null | tr -d '[:space:]')
+        # "check" MÅLER FORFRA og kræver root. Vi ER root her — men en
+        # maskine med andre tilladelser ville få "Not authorized to
+        # recheck connectivity", og svaret ville blive tomt. Så ville
+        # stikket altid sige "jeg kunne ikke tjekke", uden at nogen vidste
+        # hvorfor. Derfor læses den GEMTE tilstand som reserve; den kræver
+        # ingen tilladelse og er kun et øjeblik bagud.
+        case "$svar" in
+            full|limited|portal|none) ;;
+            *) svar=$(nmcli networking connectivity 2>/dev/null | tr -d '[:space:]') ;;
+        esac
+        [ "$svar" = "full" ] && { printf 'full'; return 0; }
+        sleep 2
+    done
+    printf '%s' "${svar:-unknown}"
+}
+
+# KODEN SLETTES, SÅ SNART MASKINEN ER KOBLET PÅ — for dér er koden bevist
+# rigtig. Om der så er internet bag nettet, er en anden sag, og den hører
+# til i teksten, ikke i beslutningen om at slette.
+svar_koblet_paa() {
+    local f
+    f=$(internet)
+    log "forbindelsestilstand: $f"
+    case "$f" in
+        full)
+            svar "Nettet \"$SSID\" er lagt ind, og maskinen er på internettet." slet ;;
+        unknown)
+            svar "Nettet \"$SSID\" er lagt ind, og maskinen er koblet på. Jeg kunne ikke tjekke, om der er internet." slet ;;
+        *)
+            svar "Maskinen er koblet på \"$SSID\", men den kommer ikke videre ud på internettet. Det er IKKE koden — den virkede. Tjek om routeren eller telefonen selv har forbindelse." slet ;;
+    esac
+}
+
+# ------------------------------------------------------------------ findes nettet?
+#
+# Der scannes FØR der lægges noget ind, så en stavefejl fanges med det
+# samme. Uden det ville et forkert stavet net blive gemt, og maskinen
+# ville prøve at koble på noget, der ikke findes, i al fremtid.
+# SKANNINGEN TAGER TID — DER SKAL VENTES, IKKE GÆTTES.
+#
+# Her stod først "sleep 5", og de fem sekunder var valgt uden at måle
+# noget. nmcli dev wifi rescan vender tilbage MED DET SAMME, men selve
+# skanningen tager typisk 5-10 sekunder — så vi nåede at kigge på en
+# liste, der ikke var færdig.
+#
+# Og det ville ramme præcis det værste sted: SOMMERHUSET, hvor nettet er
+# nyt og ukendt. Svaret ville sende familien ud at lede efter en
+# stavefejl, der ikke findes.
+#
+# Nu kigges der én gang i sekundet i op til 30 sekunder og stoppes, så
+# snart nettet dukker op. Den lykkelige vej bliver ikke langsommere.
+nmcli dev wifi rescan >/dev/null 2>&1 || true
+FUNDET=0
+for ((i = 0; i < 30; i++)); do
+    if nmcli -g SSID dev wifi list 2>/dev/null | grep -Fxq "$SSID"; then
+        FUNDET=1; break
+    fi
+    sleep 1
+done
+
+if [ "$FUNDET" -eq 0 ]; then
+    # STORE OG SMÅ BOGSTAVER ER DEN HYPPIGSTE FEJL, og "tjek stavemåden"
+    # hjælper ikke den, der ikke kan se forskellen. Kan vi se et net, der
+    # kun afviger i store/små bogstaver, så SIG HVAD DER STÅR i stedet for
+    # at bede dem lede. Netnavne skelner mellem stort og småt — det er
+    # ikke en fejl, vi kan rette for dem, men vi kan pege på den.
+    LIGNENDE=$(nmcli -g SSID dev wifi list 2>/dev/null | grep -Fix "$SSID" | head -1)
+    if [ -n "$LIGNENDE" ]; then
+        svar "Jeg kan se et net, der hedder \"$LIGNENDE\" — men der står \"$SSID\" i filen. Der er forskel på store og små bogstaver. Ret det, og sæt stikket i igen."
+    else
+        svar "Jeg kan ikke se et net, der hedder \"$SSID\" herfra. Tjek stavemåden — der er forskel på store og små bogstaver. Står trådløst-nettet tændt?"
+    fi
+    exit 0
+fi
+
+# ------------------------------------------------------------------ læg ind
+#
+# Findes nettet allerede, RETTES koden i stedet for at afvise. Ellers
+# opstod der en fælde: første forsøg med en forkert kode ville lægge
+# nettet ind, og alle senere forsøg ville svare "det var der i forvejen"
+# — og man kunne aldrig rette fejlen med stikket.
+# EN FOR KORT KODE SKAL SIGES, IKKE DØ PÅ.
+#
+# WPA kræver mindst 8 tegn. Er der færre, AFVISER nmcli at oprette
+# forbindelsen — og med set -e ville hele scriptet dø dér, uden at skrive
+# et eneste ord på stikket. Familien ville stå med en maskine, der ikke
+# gjorde noget, og en fil, der ikke sagde hvorfor.
+#
+# Det er samme fejlmåde, som kostede os hele eftermiddagen: tavshed, hvor
+# der skulle stå et svar.
+if [ -n "$KODE" ] && [ "${#KODE}" -lt 8 ]; then
+    svar "Koden er for kort. En trådløs kode skal være mindst 8 tegn — der står ${#KODE}. Skriv den fulde kode og sæt stikket i igen."
+    log "koden er for kort (${#KODE} tegn) — intet lagt ind"
+    exit 0
+fi
+
+# INTET nmcli-KALD MÅ KUNNE DRÆBE SCRIPTET I TAVSHED.
+#
+# Fundet ved gennemgangen 20.10.2026, før udrulning: kaldene stod helt
+# uden fejlhåndtering. Med set -e betyder ét afvist kald, at programmet
+# stopper midt i det hele — og det eneste, familien kan se, er at der
+# ikke skete noget. Nu fanges det, og der skrives et svar, man kan bruge.
+laeg_ind() {
+    if nmcli -g NAME con show 2>/dev/null | grep -Fxq "$SSID"; then
+        if [ -n "$KODE" ]; then
+            nmcli con modify "$SSID" wifi-sec.key-mgmt wpa-psk \
+                  wifi-sec.psk "$KODE" || return 1
+            log "nettet fandtes i forvejen — koden rettet: $SSID"
+        else
+            log "nettet fandtes i forvejen, ingen ny kode: $SSID"
+        fi
+    elif [ -n "$KODE" ]; then
+        nmcli con add type wifi con-name "$SSID" ifname '*' ssid "$SSID" \
+              wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$KODE" \
+              connection.autoconnect yes >/dev/null || return 1
+        log "nettet lagt ind: $SSID"
+    else
+        nmcli con add type wifi con-name "$SSID" ifname '*' ssid "$SSID" \
+              connection.autoconnect yes >/dev/null || return 1
+        log "åbent net lagt ind: $SSID"
+    fi
+    return 0
+}
+
+if ! laeg_ind; then
+    svar "Jeg kunne ikke lægge nettet \"$SSID\" ind. Tjek at navnet og koden er skrevet rigtigt, og sæt stikket i igen."
+    log "nmcli afviste nettet: $SSID"
+    exit 0
+fi
+
+# ------------------------------------------------------------------ kobl på?
+#
+# Står maskinen allerede på et trådløst net, røres der IKKE. Det er
+# NetworkManager, der vælger — så hjemmenettet bliver, hvor det er, og
+# sommerhusets tages, når de er der.
+#
+# Er der INTET net, kobles der på med det samme. Man kan ikke smide en
+# maskine af et net, den ikke er på — og det er netop den situation,
+# stikket er lavet til.
+# "AKTIV" ER IKKE DET SAMME SOM "OPPE" — OG DET KOSTEDE 20 MINUTTER.
+#
+# Her stod først:
+#     nmcli -t -f NAME,TYPE con show --active
+#
+# Den liste indeholder OGSÅ forbindelser, der er i gang med at koble på.
+# Målt 20.10.2026 (#113): NetworkManager prøvede at koble på nødnettet med
+# den GAMLE kode. Midt i forsøget skiftede vi koden. Scriptet kiggede, så
+# nettet stå på listen, og konkluderede "maskinen står allerede på det" —
+# sprang opkoblingen over og skrev et svar, der ikke passede.
+#
+# Et minut senere stod der i NetworkManagers egen log:
+#     Activation: failed for connection 'livline-hjaelp'
+#
+# Maskinen kom ALDRIG på. Den stod uden net i 20 minutter og 30 sekunder,
+# og vi troede, den var på. To fejl, der forstærkede hinanden — og retter
+# man denne, forsvinder den anden af sig selv: er intet oppe, kalder
+# scriptet nmcli con up, og så kobles der på med den nye kode.
+#
+# Nu tælles KUN "activated" med.
+AKTIVT=$(nmcli -t -f NAME,TYPE,STATE con show --active 2>/dev/null \
+         | awk -F: '$2=="802-11-wireless" && $3=="activated"{print $1; exit}')
+
+# DER VENTES KUN, NÅR VI FAKTISK HAR PRØVET AT KOBLE PÅ.
+#
+# Står maskinen allerede på et net, skifter vi ikke — og så VED vi med det
+# samme, at der aldrig kommer en bekræftelse. Her ventede scriptet alligevel
+# 60 sekunder, før det skrev svaret.
+#
+# Fundet i drift 20.10.2026: Ulrik satte stikket i, ventede "et minut" som
+# vejledningen sagde, og trak det ud. Et sekund senere ville programmet
+# skrive sit svar og fik "Inddata/uddata-fejl" — stikket var væk.
+#
+# FAMILIEN VILLE FÅ SLET INGEN BESKED. Det er det værste af alle udfald:
+# ikke en fejl, men tavshed, hvor der skulle stå et svar.
+#
+# Rettelsen er ikke at bede dem vente længere. Det er at lade være med at
+# vente på noget, vi allerede ved ikke kommer.
+# ER MASKINEN ALLEREDE PÅ NETOP DET NET, VI LIGE LAGDE IND, ER DET EN
+# BEKRÆFTELSE — IKKE "den står på noget andet".
+#
+# Fundet i drift 20.10.2026 under nødnets-prøven: koden blev rettet, og
+# NetworkManager koblede på med det samme — hurtigere end vi nåede at
+# kigge. Så svarede programmet "maskinen står på livline-hjaelp og
+# skifter selv over, når den skal", som om der var tale om et andet net.
+#
+# Ulrik læste det som "den får ingen forbindelse", og det var en rimelig
+# læsning af en forkert besked. Værre: koden blev IKKE fjernet fra
+# stikket, fordi den gren beholder den.
+#
+# Handlingen var rigtig hele vejen. Det var kun beskeden, der løj.
+if [ "$AKTIVT" = "$SSID" ]; then
+    log "koblet på med det samme: $SSID"
+    # Et foreløbigt svar FØR internet-tjekket, som kan tage nogle sekunder.
+    # Trækkes stikket imens, står der i det mindste noget.
+    svar "Nettet \"$SSID\" er lagt ind. Jeg tjekker forbindelsen — lad stikket sidde to minutter."
+    svar_koblet_paa
+    exit 0
+fi
+
+if [ -n "$AKTIVT" ]; then
+    log "maskinen står allerede på \"$AKTIVT\" — skifter ikke"
+    svar "Nettet \"$SSID\" er lagt ind. Maskinen står på \"$AKTIVT\" lige nu og skifter selv over, når den skal."
+    exit 0
+fi
+
+# ------------------------------------------------------------------ kobl på
+#
+# Maskinen står ikke på noget. Man kan ikke smide den af et net, den ikke
+# er på — og det er netop den situation, stikket er lavet til.
+log "maskinen står ikke på et trådløst net — kobler på $SSID"
+
+# ET FORELØBIGT SVAR, FØR VI VENTER. Trækkes stikket alligevel for tidligt,
+# står der i det mindste noget, der forklarer hvorfor der ikke står mere.
+svar "Nettet \"$SSID\" er lagt ind. Jeg prøver at komme på nettet nu — lad stikket sidde to minutter, så skriver jeg her, hvordan det gik."
+
+# ET FORSØG, DER ALLEREDE ER I GANG, BRUGER DEN GAMLE KODE.
+#
+# Målt 20.10.2026: NetworkManager var midt i et forsøg med den gamle kode,
+# da vi skiftede den. Forsøget fejlede — med den gamle kode — og NM prøvede
+# ikke igen. Derfor rives et igangværende forsøg ned først, så opkoblingen
+# begynder forfra med det, der nu står i profilen.
+nmcli con down "$SSID" >/dev/null 2>&1 || true
+nmcli con up "$SSID" >/dev/null 2>&1 || true
+
+# ------------------------------------------------------------------ bekræft
+for ((i = 0; i < VENT; i++)); do
+    # Samme skelnen som ovenfor: "activating" tæller IKKE som oppe.
+    if nmcli -t -f NAME,STATE con show --active 2>/dev/null \
+       | grep -Fxq "$SSID:activated"; then
+        log "koblet på: $SSID"
+        svar_koblet_paa
+        exit 0
+    fi
+    sleep 1
+done
+
+# Kom den ikke op, BEHOLDES koden, så den kan rettes.
+svar "Nettet \"$SSID\" er lagt ind, men maskinen kom ikke på. Det er oftest koden. Ret den i linjen ovenfor og sæt stikket i igen."
+log "ikke bekræftet oppe inden for $VENT sek: $SSID"
+NETSTIKEOF
+chmod 755 /usr/local/sbin/livline-netstik
+chown root:root /usr/local/sbin/livline-netstik
+
+cat > /etc/udev/rules.d/99-livline-netstik.rules <<'NETREGELEOF'
+# Starter livline-netstik, når et USB-stik med navnet LIVLINE sættes i.
+#
+# LÆGGES I: /etc/udev/rules.d/99-livline-netstik.rules
+#
+# NAVNET ER LÅSEN. ENV{ID_FS_LABEL}=="LIVLINE" betyder, at reglen kun
+# reagerer på et stik, der ER døbt LIVLINE. Et tilfældigt stik — en
+# hjemmehjælper, der vil vise billeder, et barnebarn med musik — gør
+# ingenting. Maskinen rører det ikke.
+#
+# DEVTYPE=="partition": der reageres på partitionen (fx sdb1), ikke på
+# hele disken (sdb). Uden den ville reglen fyre to gange, og anden gang
+# på noget, der ikke kan monteres.
+#
+# SUBSYSTEM=="block" og ACTION=="add": kun når noget sættes I, aldrig
+# når det tages ud.
+#
+# TAG+="systemd" og SYSTEMD_WANTS: udev må ikke selv køre noget, der
+# tager tid — den har en kort snor og dræber langsomme programmer.
+# Derfor bedes systemd om at starte tjenesten, og udev slipper med det
+# samme. Programmet må gerne være et minut om at vente på forbindelsen.
+#
+# %k er enhedens kernenavn, fx sdb1. Det gives videre som argument.
+
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", \
+  ENV{ID_FS_LABEL}=="LIVLINE", TAG+="systemd", \
+  ENV{SYSTEMD_WANTS}="livline-netstik@%k.service"
+NETREGELEOF
+chmod 644 /etc/udev/rules.d/99-livline-netstik.rules
+
+cat > /etc/systemd/system/livline-netstik@.service <<'NETTJENESTEEOF'
+# Kører livline-netstik, når udev har set stikket.
+#
+# LÆGGES I: /etc/systemd/system/livline-netstik@.service
+#
+# HVORFOR EN TJENESTE OG IKKE BARE UDEV. udev har en kort snor og dræber
+# programmer, der tager tid. Vores venter op mod et minut på, at nettet
+# kommer op — det er hele pointen, for det er dér, vi kan sige til
+# familien, om det lykkedes. Derfor starter udev denne tjeneste og
+# slipper selv med det samme.
+#
+# @ i navnet gør den til en skabelon: %i er enhedens navn, fx sdb1.
+# Samme tjeneste kan altså bruges, uanset hvilket bogstav stikket får.
+#
+# After=NetworkManager.service: nmcli skal kunne svare. Uden den kunne
+# stikket blive sat i under opstarten og møde en NetworkManager, der
+# ikke var klar endnu.
+#
+# TimeoutStartSec=180: programmet venter selv højst 60 sekunder på
+# forbindelsen plus lidt til scanning. 180 er en snor, der er lang nok
+# til at den aldrig rammes ved et normalt forløb, men kort nok til at
+# en hængende montering ikke bliver stående for evigt.
+#
+# Type=oneshot: den kører færdig og slutter. Der er ingen tjeneste, der
+# skal blive liggende.
+
+[Unit]
+Description=Livline — læs net.txt fra USB-stikket LIVLINE (%i)
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/livline-netstik %i
+TimeoutStartSec=180
+NETTJENESTEEOF
+chmod 644 /etc/systemd/system/livline-netstik@.service
+
+systemctl daemon-reload
+udevadm control --reload-rules 2>/dev/null || true
+echo "   netstikket lagt på maskinen ✔"
+
 if [[ -n "$NOEDNET" ]]; then
     echo "-- Nødnet: $NOEDNET..."
     # LAVEST MULIG PRIORITET. Nødnettet må ALDRIG vinde over familiens
@@ -1790,6 +2469,45 @@ fi
 # Bælte og seler: også selve beskederne slås fra, hvis skemaet findes
 sudo -u "$KIOSK_USER" gsettings set com.ubuntu.update-notifier \
     no-show-notifications true 2>/dev/null || true
+
+echo "-- Mørkt skrivebord og sort baggrund..."
+# HVORFOR SKRIVEBORDET SKAL VÆRE SORT — OG HVORFOR DET IKKE ER PYNT.
+#
+# Brugeren ser aldrig skrivebordet. Men der er to tidspunkter, hvor det
+# alligevel står på skærmen i en stue:
+#
+#   1. DE FØRSTE 20 SEKUNDER efter opstart, før appen får mappet sit
+#      vindue om (#98). Målt på maskine 01: opstart 07:36:22, "Vinduet
+#      mappet om" 07:36:43.
+#   2. NÅR NOGET ER GÅET GALT og appen ikke er kommet op. Maskine 01 stod
+#      otte timer sådan den 15.10.
+#
+# Med Ubuntus almindelige tapet er det et lyst, farvet billede midt i en
+# dagligstue. Med sort baggrund er de tyve sekunder næsten ikke til at se.
+#
+# Ulrik har gjort det i hånden på hver maskine indtil nu. Det stod ingen
+# steder — hverken i vejledningen eller i scriptet — og ville være
+# forsvundet den dag, en anden byggede en maskine. Fundet 21.10.2026 ved
+# at bygge 01 forfra og lægge mærke til, hvad han gjorde uden at tænke
+# over det.
+#
+# DE LIGGER HER OG IKKE I run.sh MED VILJE. De øvrige gsettings står inde
+# i run.sh og køres ved hver opstart; lægger man noget der, ændrer run.sh
+# sig, RUN_VER skal hæves, fingeraftrykket skal opdateres, og hver maskine
+# skal have install.sh kørt igen (#87). Det er en stor pris for et mørkt
+# skrivebord. En engangsindstilling er rigeligt: ingen rører temaet på en
+# maskine, hvor skrivebordet aldrig vises.
+for _g in \
+    "org.gnome.desktop.interface color-scheme 'prefer-dark'" \
+    "org.gnome.desktop.background picture-uri ''" \
+    "org.gnome.desktop.background picture-uri-dark ''" \
+    "org.gnome.desktop.background primary-color '#000000'" \
+    "org.gnome.desktop.screensaver picture-uri ''" \
+    "org.gnome.desktop.screensaver primary-color '#000000'"
+do
+    sudo -u "$KIOSK_USER" bash -c "gsettings set $_g" 2>/dev/null || true
+done
+echo "   mørkt tema og sort baggrund sat ✔"
 
 echo "-- Kontrollerer at de tidsstyrede opgaver er på plads..."
 systemctl is-active --quiet cron \

@@ -2638,14 +2638,38 @@ def _():
         luk(ui)
 
 
-@proev("standardsvarene er de fem, der er prøvet af i drift")
+@proev("standardsvarene kan besvare et spørgsmål — ja og nej er med (#60)")
 def _():
-    # De tre gamle standardsvar var gættet. Disse fem kom fra en maskine,
-    # der havde stået i en stue — og de er dem, en ny maskine skal starte
-    # med, så maskine 02 begynder, hvor 01 endte.
-    assert lv.DEFAULT_REPLIES == ["Tak", "Nej tak", "Alt er godt",
+    """ÆNDRET 20.10.2026, og prøven fangede ændringen, som den skulle.
+
+    De tre første standardsvar var gættet. De fem næste kom fra maskine 01,
+    der havde stået i en stue. Disse seks kom fra at SPØRGE flere mennesker,
+    hvad de gerne ville kunne svare — og mange sagde det samme: ja og nej.
+
+    OG DE FEM KUNNE IKKE SVARE PÅ ET SPØRGSMÅL. Skriver familien "skal vi
+    komme på søndag?", var der ikke ét af dem, der var et svar:
+        Tak · Nej tak · Alt er godt · Ikke så godt · Ring til mig
+    "Nej tak" kunne afvise. Intet kunne sige ja. Man kunne takke og
+    fortælle, hvordan man havde det — men ikke svare.
+
+    TASTERNE ER VALGT EFTER PLADSEN PÅ DÆKKENET, ikke efter ordet. Ændres
+    de her, skifter ALLE maskiner uden egen opsætning ved næste /opdater —
+    og en maskine, der bærer gammelt papir, gør derefter noget andet, end
+    der står på den. Papiret skal skiftes først.
+
+    Ændringen var forsvarlig netop 20.10, fordi dækkenet var pillet af alle
+    fire maskiner. Ingen maskine kunne modsige sit eget papir.
+
+    FEJLER DENNE PRØVE er spørgsmålet ikke "hvad er de rigtige ord?" men
+    "er papiret på maskinerne skiftet først?"."""
+    assert lv.DEFAULT_REPLIES == ["Ja", "Nej", "Tak", "Alt er godt",
                                   "Ikke så godt", "Ring til mig"]
-    assert lv.DEFAULT_KEYS == ["Q", "X", "T", "N", "O"]
+    assert lv.DEFAULT_KEYS == ["Q", "Z", "D", "Y", "N", "L"]
+    # Der SKAL være et ja og et nej. Det var hele grunden til ændringen, og
+    # en senere oprydning må ikke fjerne dem i god tro.
+    assert "Ja" in lv.DEFAULT_REPLIES and "Nej" in lv.DEFAULT_REPLIES, \
+        "ja og nej er væk fra standardsvarene — så kan maskinen ikke " \
+        "besvare et spørgsmål, og det var præcis grunden til ændringen"
     assert len(lv.DEFAULT_KEYS) == len(lv.DEFAULT_REPLIES), \
         "hvert svar skal have en tast"
     assert len(set(lv.DEFAULT_KEYS)) == len(lv.DEFAULT_KEYS), \
@@ -4526,6 +4550,315 @@ def _():
         f"RUN_VER siger {m.group(1)}, men filen er den samme som 4.96's. " \
         f"Et versionsnummer, der lyver, er værre end ingen: det er " \
         f"netop tallet, der skal afsløre forældede omgivelser (#87)"
+
+
+@proev("Ingen tastekombination må kunne lukke appen (#111)")
+def _():
+    """Der lå en binding på Ctrl + Alt + Esc, som kaldte root.destroy().
+    Den blev fjernet 19.10.2026, og den må ikke komme tilbage.
+
+    TO MÅLINGER LIGGER BAG.
+
+    1. DEN VIRKEDE IKKE. Trykket blev givet på maskinens eget tastatur
+       med Livline-vinduet fremme. Appen kørte videre på samme PID, og
+       der kom ingen opstartslinje i loggen. Hvorfor, er IKKE målt.
+
+    2. DEN VILLE HAVE VÆRET FARLIG, HVIS DEN HAVDE VIRKET. destroy()
+       lukker appen; run.sh starter den igen efter fem sekunder og
+       tæller en kørsel under 20 sekunder som et nedbrud. TRE tryk i
+       træk ruller koden tilbage til .bak og sender en ⚠️ om en
+       mislykket opdatering, der aldrig fandt sted. Og tre tryk er
+       netop, hvad et menneske gør, når der ikke sker noget synligt.
+
+    Det er samme fejl som livline-vis-nedbruddet 05.10: to rigtige
+    mekanismer, der ikke kender hinanden. Og den kan ikke rettes fra
+    appen, for sedlen i /run/livline-planlagt ejes af root, mens appen
+    kører som kiosk-brugeren — samme grund som at /genstart ikke
+    genstarter processen.
+
+    DERFOR LEDER PRØVEN EFTER DESTROY PÅ ROOT, ikke efter tastenavnet.
+    En ny vej ud ville sandsynligvis få et andet tastenavn, men den
+    ville stadig skulle lukke vinduet. Det er lukningen, der er farlig.
+
+    Fejler denne prøve, er spørgsmålet ikke "hvilken tast?" men
+    "hvordan undgår den nye nødudgang at blive talt som et nedbrud?"."""
+    kilde = pathlib.Path(lv.__file__).read_text(encoding="utf-8")
+
+    # Kommentarer tælles IKKE med. Begrundelsen ovenfor står også i
+    # koden, og en prøve, der læste kommentarer, ville melde fejl på
+    # sin egen forklaring.
+    kode = "\n".join(l for l in kilde.splitlines()
+                     if not l.lstrip().startswith("#"))
+
+    assert "self.root.destroy()" not in kode, \
+        "appen lukker sit eget hovedvindue et sted i koden. run.sh " \
+        "tæller det som et nedbrud, og tre gange i træk ruller koden " \
+        "tilbage (#111). Skal det alligevel kunne ske, mangler der en " \
+        "aftale med run.sh først"
+
+    # Escape på SKRIVEFELTET rydder kladden, og det er med vilje. Det er
+    # kun en Escape på HOVEDVINDUET, der er en vej ud af kiosken.
+    for nr, linje in enumerate(kode.splitlines(), 1):
+        assert not ("self.root.bind" in linje and "Escape" in linje), \
+            f"linje {nr} binder Escape på hovedvinduet igen: {linje.strip()}"
+
+    # Svartasterne er enkelte taster UDEN modifikator, og de skal blive
+    # ved at virke. Falder de ud, mister brugeren hele brugerfladen —
+    # og det er værd at skille fra sagen ovenfor.
+    for t in ("<Up>", "<Down>", "<Return>"):
+        assert f'bind("{t}"' in kilde, \
+            f"{t} er ikke bundet længere — brugeren kan ikke svare"
+
+
+@proev("install.sh kan køres igen uden at slukke /opdater eller stoppe (#107, #55)")
+def _():
+    """To fælder med samme rod: spørgsmålet om opdater.pub var skrevet til
+    en NY maskine.
+
+    FÆLDE 1 (#107). Svarer man "/etc/livline/opdater.pub" — altså peger på
+    den nøgle, man ved ligger rigtigt — nægter `install` at kopiere en fil
+    over sig selv: "are the same file". Med set -e stoppede HELE scriptet
+    dér, midt i en installation på en maskine i drift. Det kostede en halv
+    installation 19.10.2026.
+
+    FÆLDE 2, og den er værre. Ved genkørsel betød et ENTER stadig "slå
+    /opdater fra". Et tryk på en tom linje slukkede altså signeringen på en
+    maskine i en fremmed stue, uden at nogen havde bedt om det. Og den ville
+    først blive opdaget den dag, en opdatering skulle rulles ud.
+
+    Begge er rettet ved at lade spørgsmålet afhænge af, hvad der FAKTISK
+    ligger på maskinen.
+
+    -ef er valgt frem for en navnesammenligning med vilje: den er sand, når
+    to stier peger på samme fil — også gennem et symlink eller en anden vej
+    til samme sted. Et navnetjek ville ikke fange det."""
+    sti = pathlib.Path(lv.__file__).parent / "install.sh"
+    if not sti.exists():
+        return
+    t = sti.read_text(encoding="utf-8")
+
+    assert '"$NOEGLEFIL" -ef /etc/livline/opdater.pub' in t, \
+        "install.sh kopierer opdater.pub uden at tjekke, om det er SAMME " \
+        "fil. Peger man på den, der allerede ligger der, stopper scriptet " \
+        "midt i en installation (#107)"
+
+    assert '-z "$NOEGLEFIL" && -f /etc/livline/opdater.pub' in t, \
+        "et tomt svar slår /opdater fra, også når der ALLEREDE ligger en " \
+        "nøgle på maskinen. Ved genkørsel slukker et enkelt ENTER dermed " \
+        "signeringen på en maskine i drift (#55)"
+
+    # Spørgsmålet skal SIGE det, ikke kun opføre sig sådan. En skjult
+    # redning er stadig en fælde for den, der sidder og læser.
+    assert "enter = behold den, der ligger der" in t, \
+        "spørgsmålet siger stadig kun 'enter = slå /opdater fra', også " \
+        "når der ligger en nøgle. Opførslen er rettet, men teksten lyver"
+
+
+@proev("netstikket kommer uskadt gennem heredoc'en — fingeraftrykkene er låst (#60)")
+def _():
+    """install.sh skriver netstikkets tre filer ud gennem heredocs. En
+    heredoc kan ødelægge indholdet LYDLØST — det var præcis den fejl, der
+    kostede tre timer den 15.10.2026, hvor en kommentar skrevet ind i
+    install.sh endte som indhold i run.sh.
+
+    Derfor pakkes de tre filer ud igen her og sammenlignes med et låst
+    fingeraftryk. Ændres en af dem ved et uheld — en linje, der glider ind,
+    et tegn, der bliver ædt — fejler denne prøve i stedet for at komme på
+    en maskine i en fremmed stue.
+
+    NETSTIKKET KOMMER IKKE MED /opdater (#87), som kun udskifter appen. Det
+    kommer kun på en maskine, når install.sh køres. Derfor er fingeraftrykket
+    det eneste værktøj til at se, om to maskiner har det samme — nøjagtig
+    som for run.sh.
+
+    PÅ EN MASKINE SPØRGES DER SÅDAN:
+        md5sum /usr/local/sbin/livline-netstik
+
+    ÆNDRES EN AF FILERNE MED VILJE, skal tallet her rettes. At det kræver
+    en bevidst handling er hele pointen. Fejler prøven, er spørgsmålet ikke
+    "hvad er det rigtige tal?" men "ændrede jeg filen med vilje?"."""
+    import hashlib
+    sti = pathlib.Path(lv.__file__).parent / "install.sh"
+    if not sti.exists():
+        return
+    t = sti.read_text(encoding="utf-8")
+
+    VENTET = {
+        "livline-netstik":           "157965bef2bd937428aec039fee3c538",
+        "99-livline-netstik.rules":  "164d66774a40f5674ee39c9b4e1c679c",
+        "livline-netstik@.service":  "821fbdcce5d193d9330a5e325d38af4e",
+    }
+    DELE = (
+        ("livline-netstik",
+         "cat > /usr/local/sbin/livline-netstik <<'NETSTIKEOF'\n", "\nNETSTIKEOF\n"),
+        ("99-livline-netstik.rules",
+         "cat > /etc/udev/rules.d/99-livline-netstik.rules <<'NETREGELEOF'\n",
+         "\nNETREGELEOF\n"),
+        ("livline-netstik@.service",
+         "cat > /etc/systemd/system/livline-netstik@.service <<'NETTJENESTEEOF'\n",
+         "\nNETTJENESTEEOF\n"),
+    )
+    for navn, start, slut in DELE:
+        assert start in t, \
+            f"install.sh skriver ikke {navn} længere — netstikket kommer " \
+            f"dermed aldrig på en maskine (#60)"
+        krop = t.split(start, 1)[1].split(slut, 1)[0] + "\n"
+        faktisk = hashlib.md5(krop.encode()).hexdigest()
+        assert faktisk == VENTET[navn], (
+            f"{navn} er ændret: {faktisk} i stedet for {VENTET[navn]}.\n"
+            f"Var det med vilje? Så ret tallet her OG læg den nye udgave "
+            f"på maskinerne.\nVar det ikke? Så er der sandsynligvis glidt "
+            f"en linje ind i heredoc'en, som skulle have stået uden for.")
+
+    # DØREN MÅ KUN FØRE ÉT STED HEN. Programmet kører som root og læser en
+    # fil, en fremmed har skrevet. Kan filens indhold blive til kommandoer,
+    # er det ikke længere en snæver dør.
+    krop = t.split(DELE[0][1], 1)[1].split(DELE[0][2], 1)[0]
+    kode = "\n".join(l for l in krop.splitlines()
+                     if not l.lstrip().startswith("#"))
+    for farligt in ("eval ", "source ", "bash -c", "sh -c"):
+        assert farligt not in kode, \
+            f"livline-netstik bruger '{farligt.strip()}' — så kan indholdet " \
+            f"af en fil fra et fremmed USB-stik blive til kommandoer, og " \
+            f"døren fører ikke længere kun ét sted hen"
+
+    # Stikkets NAVN er låsen. Uden den reagerer maskinen på ethvert stik.
+    regel = t.split(DELE[1][1], 1)[1].split(DELE[1][2], 1)[0]
+    assert 'ENV{ID_FS_LABEL}=="LIVLINE"' in regel, \
+        "udev-reglen kræver ikke længere, at stikket hedder LIVLINE — så " \
+        "reagerer maskinen på et hvilket som helst USB-stik"
+
+
+@proev("install.sh sletter ikke maskinens egen opsætning ved genkørsel (#50)")
+def _():
+    """install.sh skrev config.json HELT forfra. Appen kender 23 felter;
+    de 15, install.sh ikke skriver, forsvandt ved hver genkørsel.
+
+    FIRE AF DEM KAN IKKE GENSKABES AF KODEN, for de beskriver noget uden
+    for maskinen:
+        betjening  knapper eller skrivefelt
+        svar       hvad maskinen sender
+        taster     hvad der står på papiret
+        nat        hvornår skærmen slukker i netop den stue
+
+    Hvad det kostede: en maskine, sat til skrivefelt, blev ved en
+    genkørsel til en knap-maskine igen. Den starter, den virker — den er
+    bare blevet en anden maskine. Og ingen besked.
+
+    OG TO VÆRKTØJER TRAK HVER SIN VEJ: livline-vis (og /vis hjemmefra)
+    skriver "betjening" IND i filen; install.sh tog det UD igen. Tredje
+    gang samme mønster blev fundet 20.10.2026 — to rigtige mekanismer,
+    der ikke kender hinanden.
+
+    REGLEN NU: install.sh ejer otte felter. Fem overskrives altid (de er
+    lige blevet spurgt om), tre sættes kun hvis de mangler, resten røres
+    ikke.
+
+    OG FILEN MÅ IKKE SKRIVES MED > FRA SKALLEN. En omdirigering tømmer
+    filen, FØR python starter — så ville der ikke være noget at bevare.
+    Den fælde er grunden til, at denne prøve findes."""
+    sti = pathlib.Path(lv.__file__).parent / "install.sh"
+    if not sti.exists():
+        return
+    t = sti.read_text(encoding="utf-8")
+
+    assert "python3 - > /etc/livline/config.json" not in t, \
+        "config.json skrives igen med > fra skallen. Så tømmes filen, FØR " \
+        "python kan læse den — og alt, maskinen havde af egen opsætning, " \
+        "er væk, uanset hvad koden bagefter forsøger at bevare"
+
+    assert 'STI = pathlib.Path("/etc/livline/config.json")' in t, \
+        "install.sh læser ikke længere den eksisterende config.json"
+
+    for felt in ("media_dir", "whitelist_path", "lysstyrke"):
+        assert f'cfg.setdefault("{felt}"' in t, \
+            f'"{felt}" sættes med = i stedet for setdefault. Så nulstilles ' \
+            f'den ved hver genkørsel — og for lysstyrke betyder det, at en ' \
+            f'stue, nogen har rettet til, falder tilbage til 30'
+
+    for felt in ("token", "admin_chat_id", "machine_name", "mode", "update_url"):
+        assert f'cfg["{felt}"] =' in t, \
+            f'"{felt}" overskrives ikke længere. Den er lige blevet spurgt ' \
+            f'om, og svaret skal vinde over det, der stod i filen'
+
+    # De fire, der aldrig må røres. Står de som felter, install.sh sætter,
+    # er reglen brudt.
+    for felt in ("betjening", "svar", "taster", "nat"):
+        assert f'cfg["{felt}"]' not in t and f'cfg.setdefault("{felt}"' not in t, \
+            f'install.sh skriver "{felt}". Det felt beskriver noget uden ' \
+            f'for maskinen — hvad der står på papiret, hvad personen kan, ' \
+            f'hvornår hun går i seng — og må aldrig sættes af et script'
+
+    assert "tmp.replace(STI)" in t, \
+        "config.json skrives ikke atomisk. Et strømsvigt midt i skrivningen " \
+        "kan efterlade en halv fil, og så starter maskinen ikke"
+
+
+@proev("en stavefejl i config må ikke dræbe maskinen (#112)")
+def _():
+    """Her stod `raise ValueError` for "mode" og "betjening". Og
+    LivlineUI(Config.load()).run() har ingen try, så en forkert værdi
+    dræbte processen på et tiendedels sekund.
+
+    KÆDEN DEREFTER: run.sh tæller en kørsel under 20 sekunder som et
+    nedbrud. Tre i træk RULLER KODEN TILBAGE til .bak og sender en ⚠️ om
+    en mislykket opdatering, der aldrig fandt sted.
+
+    Og tilbagerulningen skifter APPEN, mens fejlen sidder i CONFIG'EN. Den
+    gamle version dør på samme felt, så maskinen bliver i en løkke — med
+    Ubuntus skrivebord på skærmen i en fremmed stue, og en besked i
+    Telegram, der peger den modsatte vej af årsagen.
+
+    PRINCIPPET STOD ALLEREDE I FILEN, tyve linjer under det ene raise, ved
+    enkelte-tilstanden: "En maskine i drift må ikke nægte at starte, fordi
+    et felt i config er blevet forkert." Og "nat" gjorde det samme. Det
+    manglede bare for mode og betjening.
+
+    GRÆNSEN, der skal respekteres: afvis kun, hvis maskinen slet ikke kan
+    gøre sit arbejde. Uden token kan den intet — så må den gerne dø. Er
+    "betjening" stavet forkert, kan den stadig alt.
+
+    OG DEN SKAL SIGE DET HØJT. Starter maskinen bare stille med en anden
+    opsætning end den, der står i filen, har vi byttet et højlydt nedbrud
+    for en tavs forskel. Det er præcis det, #104 handler om."""
+    import inspect
+    kilde = inspect.getsource(lv.Config.load)
+    assert "raise ValueError(f\"Ukendt mode" not in kilde, \
+        "en ugyldig \"mode\" kaster igen en fejl — så dør maskinen på en " \
+        "stavefejl, og run.sh ruller koden tilbage (#112)"
+    assert "Ukendt betjening" not in kilde, \
+        "en ugyldig \"betjening\" kaster igen en fejl. Netop det felt " \
+        "håndredigeres, når en maskine skal have skrivefelt i stedet for " \
+        "taster (#112)"
+
+    grund = json.loads(CONFIG.read_text())
+    for navn, ekstra, vent_mode in (
+        ("mode", {"mode": "faelestraad"}, "faellestraad"),
+        ("betjening", {"betjening": "knaper"}, "faellestraad"),
+        ("begge", {"mode": "xx", "betjening": "yy"}, "faellestraad"),
+    ):
+        sti = ARBEJDE / f"stavefejl-{navn}.json"
+        sti.write_text(json.dumps({**grund, **ekstra}, ensure_ascii=False))
+        c = lv.Config.load(sti)          # MÅ IKKE KASTE
+        assert c.mode == vent_mode, f"{navn}: fik mode={c.mode}"
+        assert c.rettede, \
+            f"{navn}: maskinen startede, men sagde det IKKE. En tavs " \
+            f"forskel mellem config og virkelighed er værre end et nedbrud"
+
+    # En GYLDIG værdi må aldrig havne i "rettede".
+    sti = ARBEJDE / "stavefejl-ingen.json"
+    sti.write_text(json.dumps({**grund, "betjening": "tastatur"},
+                              ensure_ascii=False))
+    assert not lv.Config.load(sti).rettede, \
+        "en gyldig opsætning meldes som rettet — så lærer man at se bort " \
+        "fra advarslen, og det er værre end ingen advarsel"
+
+    # Og beskeden til administrator skal faktisk nævne dem.
+    besked = inspect.getsource(lv.BotWorker._post_init)
+    assert "rettede" in besked, \
+        "de rettede værdier står ikke i opstartsbeskeden — så ved " \
+        "administrator ikke, at maskinen kører med noget andet end det, " \
+        "der står i filen"
 
 
 print()

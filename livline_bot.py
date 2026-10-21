@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Livline-PC — Telegram Bot-terminal (Model A: én bot pr. maskine)
-VERSION 4.97
+VERSION 4.98
 
 Versionen står her i linje 4, så den kan ses uden at rulle. Den SKAL
 stemme med VERSION-konstanten længere nede — en prøve håndhæver det, og
@@ -155,7 +155,7 @@ CONFIG_PATH = Path(os.environ.get("LIVLINE_CONFIG", "/etc/livline/config.json"))
 # FINDES DEN IKKE, er signering slået fra — se _tjek_signatur for hvorfor.
 NOEGLE_STI = Path(os.environ.get("LIVLINE_NOEGLE",
                                  "/etc/livline/opdater.pub"))
-VERSION = "4.97"
+VERSION = "4.98"
 # Alle felter config.json må indeholde. Andet betragtes som en tastefejl
 # og meldes til administrator ved opstart.
 KENDTE_FELTER = {
@@ -188,19 +188,42 @@ HISTORY_MAX = 100         # antal beskeder der huskes på tværs af genstart
 # Uden emoji: Tk på Linux kan ikke altid vise farve-emoji, og en tom
 # firkant er værre end ingenting. Emoji kan sættes i "svar", hvis de
 # viser sig korrekt på den konkrete skærm.
-# STANDARDSVARENE ER PRØVET AF, IKKE gættet. De tre gamle ("Tak for
-# beskeden", "Alt er godt", "Ring til mig") stod her, fordi de lød
-# fornuftige. Disse fem er dem, maskine 01 endte med efter at have kørt i
-# stuen: korte nok til at kunne læses på afstand, og med et modstykke til
-# "alt er godt", så et svar kan bære en dårlig nyhed uden at man skal
-# skrive den.
-DEFAULT_REPLIES = ["Tak", "Nej tak", "Alt er godt",
+# STANDARDSVARENE ER PRØVET AF, IKKE GÆTTET — OG DE ER ÆNDRET TO GANGE.
+#
+# FØRST tre ("Tak for beskeden", "Alt er godt", "Ring til mig"). De stod
+# her, fordi de lød fornuftige. Ingen havde prøvet dem.
+#
+# SÅ FEM: Tak · Nej tak · Alt er godt · Ikke så godt · Ring til mig.
+# Det var dem, maskine 01 endte med efter at have kørt i en stue — korte
+# nok til at læses på afstand, og med et modstykke til "alt er godt", så
+# et svar kan bære en dårlig nyhed uden at man skal skrive den.
+#
+# NU DISSE SEKS, og grunden er den bedste indtil nu: Ulrik spurgte flere
+# mennesker, hvad de gerne ville kunne svare. Mange sagde det samme — de
+# ville kunne svare ja og nej.
+#
+# OG DE FEM KUNNE IKKE SVARE PÅ ET SPØRGSMÅL. Skriver familien "skal vi
+# komme på søndag?", er der ikke ét af de fem, der er et svar. "Nej tak"
+# kan afvise; der er intet, der kan sige ja. Man kunne takke og fortælle,
+# hvordan man havde det — men ikke svare.
+#
+# Det er ikke en pyntefunktion. Det var hullet i midten af det, samtalen
+# handler om det meste af tiden.
+DEFAULT_REPLIES = ["Ja", "Nej", "Tak", "Alt er godt",
                    "Ikke så godt", "Ring til mig"]
 # Bogstaver frem for tal: de kan mærkes op på tasterne, og et bogstav, der
-# hører til svaret, huskes lettere end en placering i en række. Valgt i
-# praksis på maskine 01 — teksten sættes fysisk over tasterne, så der er
-# plads til at læse dem.
-DEFAULT_KEYS = ["Q", "X", "T", "N", "O"]
+# hører til svaret, huskes lettere end en placering i en række. Teksten
+# sættes fysisk over tasterne, så der skal være plads til at læse dem.
+#
+# TASTERNE ER VALGT EFTER PLADSEN PÅ TASTATURET, ikke efter ordet. De er
+# spredt, så teksterne ikke støder sammen på dækkenet — og det er dækkenet,
+# der bestemmer, ikke koden. ORDLYDEN SKAL PASSE MED MÆRKATEN PÅ TASTEN.
+#
+# Må ændres pr. maskine med "taster" i config. Men ændres standarden her,
+# skifter ALLE maskiner uden egen opsætning ved næste /opdater — og en
+# maskine, der stadig bærer gammelt papir, gør derefter noget andet, end
+# der står på den. Papiret skal skiftes først.
+DEFAULT_KEYS = ["Q", "Z", "D", "Y", "N", "L"]
 # Kvitteringen, som brugeren selv ser på skærmen, når hun trykker Enter.
 # MÆRKET er det, der skiller en kvittering fra et rigtigt svar — også efter
 # en genstart, hvor historikken kun har teksten at gå efter. Ændres teksten,
@@ -381,6 +404,7 @@ class Config:
     update_url: str = ""
     admin_ids: list = field(default_factory=list)  # alle, der må styre botten
     ukendte: list = field(default_factory=list)    # stavefejl i config.json
+    rettede: list = field(default_factory=list)    # felter med ugyldig VÆRDI
     mode_lukket: bool = False    # config bad om "enkelte", som er slået fra
     replies: list = field(default_factory=lambda: list(DEFAULT_REPLIES))
     font_size: int = 28          # "skrift" i config — hæv for svagtseende
@@ -429,9 +453,33 @@ class Config:
         raw = json.loads(path.read_text(encoding="utf-8"))
         media_dir = Path(raw.get("media_dir", "/var/lib/livline/media"))
         media_dir.mkdir(parents=True, exist_ok=True)
+        # EN STAVEFEJL MÅ IKKE DRÆBE MASKINEN (#112).
+        #
+        # Her stod `raise ValueError`. Og LivlineUI(Config.load()).run() har
+        # ingen try, så en forkert værdi dræbte processen på et tiendedels
+        # sekund. run.sh tæller en kørsel under 20 sekunder som et nedbrud,
+        # tre i træk RULLER KODEN TILBAGE til .bak — og sender en ⚠️ om en
+        # mislykket opdatering, der aldrig fandt sted.
+        #
+        # Værre: tilbagerulningen skifter APPEN. Fejlen sidder i CONFIG'EN.
+        # Den gamle version dør på samme felt, så maskinen bliver i en
+        # løkke, og på skærmen står Ubuntus skrivebord. Diagnosen i
+        # Telegram peger den modsatte vej af årsagen.
+        #
+        # Princippet stod allerede i filen, tyve linjer nede ved
+        # enkelte-tilstanden: "En maskine i drift må ikke nægte at starte,
+        # fordi et felt i config er blevet forkert." Og "nat" gør det samme.
+        # Det manglede bare her.
+        #
+        # GRÆNSEN: afvis kun, hvis maskinen slet ikke kan gøre sit arbejde.
+        # Uden token kan den intet — så må den gerne dø. Er "mode" stavet
+        # forkert, kan den stadig alt.
+        rettede: list = []
         mode = raw.get("mode", "faellestraad")
         if mode not in ("faellestraad", "enkelte"):
-            raise ValueError(f"Ukendt mode: {mode}")
+            rettede.append(f'"mode": {mode!r} → bruger "faellestraad"')
+            log.warning('Ugyldig "mode": %r — bruger "faellestraad"', mode)
+            mode = "faellestraad"
         # "enkelte" ER LUKKET AF (v4.95). Den MANGLER SIT TASTATURDÆK.
         #
         # Samtaleskift sker med F2-F12, og i enkelte skal dækket have
@@ -468,10 +516,14 @@ class Config:
         # "betjening" bestemmer, hvordan brugeren svarer. Knapper og
         # skrivefelt udelukker hinanden som standard, så skærmen kun viser
         # det, den enkelte bruger kan bruge.
+        # Samme regel som "mode" ovenfor (#112): en stavefejl her må ikke
+        # dræbe maskinen. Og netop dette felt håndredigeres — det er det,
+        # der afgør, om en maskine har svartaster eller et skrivefelt.
         betjening = raw.get("betjening", "knapper")
         if betjening not in ("knapper", "tastatur"):
-            raise ValueError(
-                f"Ukendt betjening: {betjening} (brug 'knapper' eller 'tastatur')")
+            rettede.append(f'"betjening": {betjening!r} → bruger "knapper"')
+            log.warning('Ugyldig "betjening": %r — bruger "knapper"', betjening)
+            betjening = "knapper"
         svar = [] if betjening == "tastatur" else \
             list(raw.get("svar", DEFAULT_REPLIES))[:9]
         # Genvejstaster: standarden følger DEFAULT_KEYS og kan sættes frit
@@ -498,6 +550,7 @@ class Config:
                                         "/var/lib/livline/whitelist.json")),
             update_url=raw.get("update_url", ""),
             ukendte=sorted(set(raw) - KENDTE_FELTER),
+            rettede=rettede,
             mode_lukket=mode_lukket,
             replies=svar,
             keys=taster,
@@ -938,6 +991,15 @@ class BotWorker:
             if self.config.ukendte:
                 besked += ("\n⚠️ Ukendte felter i config (stavefejl?): "
                            + ", ".join(self.config.ukendte))
+            # EN RETTET VÆRDI SKAL SIGES HØJT (#112). Maskinen starter
+            # nu i stedet for at dø på en stavefejl — men så SKAL det
+            # fortælles, ellers har vi byttet et højlydt nedbrud for en
+            # maskine, der stille gør noget andet end det, der står i
+            # filen. Det er netop den slags, #104 handler om.
+            if self.config.rettede:
+                besked += ("\n⚠️ Ugyldige værdier i config — maskinen "
+                           "bruger standarden i stedet:\n   "
+                           + "\n   ".join(self.config.rettede))
             if self.config.mode_lukket:
                 besked += ("\n⚠️ Config beder om \"enkelte\", men den "
                            "tilstand er slået fra: den kræver et "
@@ -2503,9 +2565,41 @@ class LivlineUI:
         # Registrér al tastaturaktivitet til idle-nulstilling
         self._last_key = time.monotonic()
         self.root.bind_all("<Key>", self._note_activity, add="+")
-        # Nødudgang til service — bevidst svær at ramme ved et uheld.
-        # (Escape alene lukkede appen indtil 2.16.)
-        self.root.bind("<Control-Alt-Escape>", lambda e: self.root.destroy())
+        # HER LÅ EN NØDUDGANG. DEN ER FJERNET MED VILJE (#111).
+        #
+        # Det var en binding på Ctrl + Alt + Esc, der kaldte root.destroy().
+        # Den står MED VILJE ikke skrevet som kode herunder: prøven i
+        # livline-test.py leder efter tegnfølgen i filen, og en kommentar
+        # ville få prøven til at melde, at bindingen stadig var der.
+        #
+        # To ting blev målt 19.10.2026:
+        #
+        # 1. DEN VIRKEDE IKKE. Trykket blev givet på maskinens eget tastatur
+        #    med Livline-vinduet fremme. Appen kørte videre på samme PID, og
+        #    der kom ingen opstartslinje i loggen. Hvorfor Alt ikke udløser,
+        #    er IKKE målt — Tkinters Alt-modifikator skal passe med
+        #    tastaturets modifikator-kort, og det er en kendt kilde til
+        #    bindinger, der tier. Men den forklaring er en formodning.
+        #
+        # 2. DEN VILLE HAVE VÆRET FARLIG, HVIS DEN HAVDE VIRKET. destroy()
+        #    lukker appen; run.sh starter den igen efter fem sekunder og
+        #    tæller en kørsel under 20 sekunder som et nedbrud. TRE tryk i
+        #    træk ruller koden tilbage til .bak og sender en ⚠️ om en
+        #    mislykket opdatering, der aldrig fandt sted. Og tre tryk er
+        #    netop, hvad et menneske gør, når der ikke sker noget synligt.
+        #
+        # Det er SAMME fejl som livline-vis-nedbruddet fra 05.10 (se run.sh):
+        # to rigtige mekanismer, der ikke kender hinanden. Den kunne ikke
+        # rettes ved at lægge sedlen i /run/livline-planlagt, for den ejes af
+        # root, og appen kører som kiosk-brugeren. Samme grund som at
+        # /genstart ikke genstarter processen.
+        #
+        # Vejene ud er /genstart i Telegram, SSH, fjernskrivebord og stikket.
+        # Alle fire er målt. En tastekombination på en maskine, hvor
+        # dækkenet dækker tastaturet til bunden, er ingen vej ud.
+        #
+        # Enkelte taster uden modifikator — svartasterne, Enter, pilene —
+        # er ikke berørt. De bruges dagligt og virker.
 
         # NATTETÆPPET: en sort flade, der dækker alt. Den tegnes af appen
         # selv og ikke af skrivebordet — vi har brugt dagen på at lære, at
