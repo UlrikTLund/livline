@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Livline-PC — Telegram Bot-terminal (Model A: én bot pr. maskine)
-VERSION 4.98
+VERSION 4.99
 
 Versionen står her i linje 4, så den kan ses uden at rulle. Den SKAL
 stemme med VERSION-konstanten længere nede — en prøve håndhæver det, og
@@ -155,7 +155,7 @@ CONFIG_PATH = Path(os.environ.get("LIVLINE_CONFIG", "/etc/livline/config.json"))
 # FINDES DEN IKKE, er signering slået fra — se _tjek_signatur for hvorfor.
 NOEGLE_STI = Path(os.environ.get("LIVLINE_NOEGLE",
                                  "/etc/livline/opdater.pub"))
-VERSION = "4.98"
+VERSION = "4.99"
 # Alle felter config.json må indeholde. Andet betragtes som en tastefejl
 # og meldes til administrator ved opstart.
 KENDTE_FELTER = {
@@ -209,8 +209,11 @@ HISTORY_MAX = 100         # antal beskeder der huskes på tværs af genstart
 #
 # Det er ikke en pyntefunktion. Det var hullet i midten af det, samtalen
 # handler om det meste af tiden.
+#
+# 28.10.2026 (v4.99): "Hej" tilføjet som syvende svar — en hilsen uden
+# anledning. Sat SIDST, så de seks første beholder deres plads i listen.
 DEFAULT_REPLIES = ["Ja", "Nej", "Tak", "Alt er godt",
-                   "Ikke så godt", "Ring til mig"]
+                   "Ikke så godt", "Ring til mig", "Hej"]
 # Bogstaver frem for tal: de kan mærkes op på tasterne, og et bogstav, der
 # hører til svaret, huskes lettere end en placering i en række. Teksten
 # sættes fysisk over tasterne, så der skal være plads til at læse dem.
@@ -223,7 +226,13 @@ DEFAULT_REPLIES = ["Ja", "Nej", "Tak", "Alt er godt",
 # skifter ALLE maskiner uden egen opsætning ved næste /opdater — og en
 # maskine, der stadig bærer gammelt papir, gør derefter noget andet, end
 # der står på den. Papiret skal skiftes først.
-DEFAULT_KEYS = ["Q", "Z", "D", "Y", "N", "L"]
+#
+# 28.10.2026 (v4.99): tasterne følger tastaturdæk v4 (T470S). To rene rækker:
+#   øverst  Q Ja · R Tak · U Alt er godt · P Ring til mig
+#   nederst Z Nej · V Hej · M Ikke så godt
+# Alle i række 1 (målt) og række 3 (udledt) — ingen fra ASDF-rækken.
+# Se tastaturdaek/LAES-MIG.md. Før: Q Z D Y N L (v4.98, dæk v3).
+DEFAULT_KEYS = ["Q", "Z", "R", "U", "M", "P", "V"]
 # Kvitteringen, som brugeren selv ser på skærmen, når hun trykker Enter.
 # MÆRKET er det, der skiller en kvittering fra et rigtigt svar — også efter
 # en genstart, hvor historikken kun har teksten at gå efter. Ændres teksten,
