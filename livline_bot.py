@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Livline-PC — Telegram Bot-terminal (Model A: én bot pr. maskine)
-VERSION 4.99
+VERSION 5.00
 
 Versionen står her i linje 4, så den kan ses uden at rulle. Den SKAL
 stemme med VERSION-konstanten længere nede — en prøve håndhæver det, og
@@ -155,7 +155,7 @@ CONFIG_PATH = Path(os.environ.get("LIVLINE_CONFIG", "/etc/livline/config.json"))
 # FINDES DEN IKKE, er signering slået fra — se _tjek_signatur for hvorfor.
 NOEGLE_STI = Path(os.environ.get("LIVLINE_NOEGLE",
                                  "/etc/livline/opdater.pub"))
-VERSION = "4.99"
+VERSION = "5.00"
 # Alle felter config.json må indeholde. Andet betragtes som en tastefejl
 # og meldes til administrator ved opstart.
 KENDTE_FELTER = {
@@ -789,6 +789,18 @@ def gem_i_historik(sti: Path, m: "Incoming", egen: bool = False) -> None:
             skriv_sikkert(sti,
                           json.dumps(rows[-HISTORY_MAX:], ensure_ascii=False))
             _historik_fejl.clear()
+            # #116 (5.00): historikken husker kun de sidste HISTORY_MAX
+            # beskeder. Svarer den ældre mange gange med tasterne, skubbes
+            # familiens sidste besked ud — og så forsvandt "Sidste besked
+            # fra familien" og advarslen "ring til familien" fra /status,
+            # netop når de betød mest. Tidspunktet gemmes nu for sig.
+            if not egen:
+                try:
+                    skriv_sikkert(sti.parent / "sidst_fra_familien.txt",
+                                  m.received.isoformat())
+                except Exception as e2:
+                    log.warning("Kunne ikke gemme tidspunktet for familiens "
+                                "sidste besked: %s", e2)
         except Exception as e:
             # EN BESKED, DER KUN FINDES PÅ SKÆRMEN, ER TABT VED NÆSTE
             # GENSTART. Det skal siges — ikke kun til loggen, som ingen
@@ -1137,11 +1149,27 @@ class BotWorker:
         # perfekt, mens brugen falder — og tavshed er det første tegn på,
         # at en maskine er ved at blive overflødig.
         try:
-            rows = json.loads((self.config.whitelist_path.parent /
-                               "historik.json").read_text(encoding="utf-8"))
-            modtaget = [r for r in rows if not r.get("egen")]
-            if modtaget:
-                sidst = datetime.fromisoformat(modtaget[-1]["tid"])
+            # #116 (5.00): tidspunktet gemmes for sig i sidst_fra_familien.txt,
+            # så det ikke kan skubbes ud af historikken (kun de sidste
+            # HISTORY_MAX beskeder). Historikken bruges kun som reserve på en
+            # maskine, der kører med en ældre fil. Findes ingen af dem, er det
+            # en ny maskine — det er ikke en fejl og skal ikke ligne en.
+            mappe = self.config.whitelist_path.parent
+            sidst = None
+            sf = mappe / "sidst_fra_familien.txt"
+            if sf.exists():
+                sidst = datetime.fromisoformat(
+                    sf.read_text(encoding="utf-8").strip())
+            else:
+                hf = mappe / "historik.json"
+                if hf.exists():
+                    rows = json.loads(hf.read_text(encoding="utf-8"))
+                    modtaget = [r for r in rows if not r.get("egen")]
+                    if modtaget:
+                        sidst = datetime.fromisoformat(modtaget[-1]["tid"])
+            if sidst is None:
+                linjer.append("Sidste besked fra familien: ingen endnu")
+            else:
                 dage = (datetime.now() - sidst).days
                 linjer.append(
                     "Sidste besked fra familien: "
@@ -1160,8 +1188,15 @@ class BotWorker:
         # Hardware skrives dagligt af et cron-job (root), så en døende disk
         # eller et udslidt batteri opdages hjemmefra
         try:
-            hw = json.loads((self.config.whitelist_path.parent /
-                             "hardware.json").read_text(encoding="utf-8"))
+            hw_sti = self.config.whitelist_path.parent / "hardware.json"
+            hw = json.loads(hw_sti.read_text(encoding="utf-8"))
+            # #121 (5.00): tallet skrives kun af natlige tjek kl. 03:40.
+            # Efter en opdatering stod der 102, hvor det rigtige tal var 0.
+            # Nu står det, hvornår der blev talt.
+            m = datetime.fromtimestamp(hw_sti.stat().st_mtime)
+            maalt = (f"målt i dag kl. {m:%H:%M}"
+                     if m.date() == datetime.now().date()
+                     else f"målt {m:%d.%m} kl. {m:%H:%M}")
             if hw.get("batteri") is not None:
                 b = hw["batteri"]
                 linjer.append(f"Batteri: {b} % af oprindelig kapacitet"
@@ -1172,7 +1207,7 @@ class BotWorker:
                               + ("" if s == "PASSED" else "  ⚠️ udskift disken"))
             if hw.get("opdateringer"):
                 linjer.append(f"Systemopdateringer venter: {hw['opdateringer']}"
-                              "  (sikkerhed er allerede installeret)")
+                              f" ({maalt}; sikkerhed er allerede installeret)")
         except Exception as e:
             # Samme fælde: uden disse linjer siger /status intet om batteri
             # og disk — og tavshed læses som "alt er godt". En døende disk
@@ -1796,8 +1831,17 @@ class BotWorker:
                     f"{self.config.machine_name}.\n"
                     f"Grund: {e}\n\n"
                     f"Der står en linje på skærmen om det, så han ved, at "
-                    f"hun har sendt noget. Men billedet er væk — bed hende "
-                    f"sende det igen.")
+                    f"hun har sendt noget. Billedet er væk, men hun har "
+                    f"selv fået besked om at sende det igen.")
+                # #120 (5.00): den eneste, der kan rette det på to sekunder,
+                # er afsenderen. Før gik beskeden kun til administrator.
+                try:
+                    await context.bot.send_message(
+                        chat_id, "Billedet kom ikke igennem. "
+                                 "Prøv at sende det igen.")
+                except Exception as e2:
+                    log.warning("Kunne ikke sige til %s, at billedet ikke "
+                                "kom igennem: %s", name, e2)
         elif msg.voice or msg.audio:
             # TALEBESKEDER AFSPILLES IKKE LÆNGERE. Samme begrundelse som
             # video, og truffet samme dag.
@@ -3091,6 +3135,8 @@ class LivlineUI:
         det, rører vi ikke hardwaren. Lykkes det ikke, skriver vi
         baggrundslyset i nul som en nødudgang — og siger det i loggen, for
         så er der noget, der ikke virkede."""
+        log.info("Skærm før skift til %s: %s", "dag" if vaagen else "nat",
+                 self._skaermtilstand())
         self._panel(vaagen)
         if vaagen:
             if getattr(self, "_lys_tvunget", False):
@@ -3208,6 +3254,100 @@ class LivlineUI:
                 log.warning("Kunne ikke %s skærmen: %s",
                             "tænde" if taendt else "slukke", e)
             self._panel_fejl = getattr(self, "_panel_fejl", 0) + 1
+        # #122 (5.00): efter 10 sekunder — samme forsinkelse som cron-linjen,
+        # der holdt 02 i takt i fem uger — ses der efter, om GNOME selv fulgte
+        # med. Kun hvis ikke, sættes strømsparetilstanden. Pausen er der, fordi
+        # GNOME's egen overgang ellers kan nå at overskrive kaldet bagefter.
+        # Og fordi tilstanden måles FØR vi griber ind, viser loggen, om
+        # maskinen stadig har fejlen — ikke bare, at rettelsen virkede.
+        try:
+            self.root.after(10_000, lambda: self._efter_pauseskaerm(taendt))
+        except Exception:
+            self._efter_pauseskaerm(taendt)
+
+    def _efter_pauseskaerm(self, taendt: bool) -> None:
+        """10 s efter pauseskærmen: fulgte GNOME selv med? Ellers ret det."""
+        try:
+            mellem = self._skaermtilstand()
+            maal = "0" if taendt else "3"
+            if f"PowerSaveMode={maal} " in mellem:
+                log.info("Skærm 10 s efter pauseskærm: GNOME fulgte selv med "
+                         "— %s", mellem)
+                return
+            log.warning("Skærm 10 s efter pauseskærm: GNOME fulgte IKKE med "
+                        "— %s — sætter PowerSaveMode=%s", mellem, maal)
+            self._stroemspar(taendt)
+            self.root.after(5_000, lambda: log.info(
+                "Skærm 5 s efter PowerSaveMode: %s", self._skaermtilstand()))
+        except tk.TclError:
+            return
+
+    def _stroemspar(self, taendt: bool) -> None:
+        """Sætter GNOME's strømsparetilstand (PowerSaveMode) direkte.
+
+        FUNDET PÅ 02, 07.11.2026: pauseskærmen og strømsparetilstanden er
+        to forskellige ting. Appens besked til pauseskærmen gik igennem
+        (GetActive = false), men PowerSaveMode stod stadig på 3 — panelet
+        var slukket, og skrivning til /sys/class/backlight blev overskrevet
+        med det samme. Kl. 22 var det omvendt: skærmen ville ikke slukke.
+
+        Kun 02 havde fejlen. 01, 03 og 04 er ens med 02 på model, kerne,
+        GNOME-versioner og -indstillinger, BIOS-version medregnet — årsagen
+        er ikke fundet. I fem uger holdt to cron-linjer på 02 den i takt.
+        Det her gør det samme, uanset årsagen: 0 = tændt, 3 = slukket.
+
+        Fejler kaldet, siges det én gang. Vagten (_skaerm_vagt) opdager det
+        alligevel, hvis skærmen derfor står forkert."""
+        try:
+            subprocess.run(
+                ["gdbus", "call", "--session",
+                 "--dest", "org.gnome.Mutter.DisplayConfig",
+                 "--object-path", "/org/gnome/Mutter/DisplayConfig",
+                 "--method", "org.freedesktop.DBus.Properties.Set",
+                 "org.gnome.Mutter.DisplayConfig", "PowerSaveMode",
+                 "<int32 0>" if taendt else "<int32 3>"],
+                check=True, capture_output=True, timeout=5)
+            self._psm_fejl = 0
+        except Exception as e:
+            if not getattr(self, "_psm_fejl", 0):
+                log.warning("Kunne ikke sætte strømsparetilstanden (%s): %s",
+                            "tænd" if taendt else "sluk", e)
+            self._psm_fejl = getattr(self, "_psm_fejl", 0) + 1
+
+    def _skaermtilstand(self) -> str:
+        """Én linje til loggen: hvad GNOME, panelet og tastaturet siger.
+
+        Skrives ved hvert skift mellem dag og nat (#122). Formålet er at
+        kunne se, hvordan 02 adskiller sig fra de andre — med data fra alle
+        fire hver dag i stedet for gæt. Læser kun; ændrer ingenting."""
+        def gdbus(*a):
+            try:
+                p = subprocess.run(["gdbus", "call", "--session", *a],
+                                   capture_output=True, text=True, timeout=3)
+                # Sidste tal: "(uint64 26767343,)" — ikke 64'eren i "uint64".
+                tal = re.findall(r"\d+", p.stdout or "")
+                return tal[-1] if tal else "?"
+            except Exception:
+                return "?"
+        psm = gdbus("--dest", "org.gnome.Mutter.DisplayConfig",
+                    "--object-path", "/org/gnome/Mutter/DisplayConfig",
+                    "--method", "org.freedesktop.DBus.Properties.Get",
+                    "org.gnome.Mutter.DisplayConfig", "PowerSaveMode")
+        idle = gdbus("--dest", "org.gnome.Mutter.IdleMonitor",
+                     "--object-path", "/org/gnome/Mutter/IdleMonitor/Core",
+                     "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime")
+        bl = lys = "?"
+        try:
+            import glob
+            for d in glob.glob("/sys/class/backlight/*"):
+                bl = Path(d, "bl_power").read_text().strip()
+                lys = Path(d, "actual_brightness").read_text().strip()
+                break
+        except Exception:
+            pass
+        sidste = (f"{int(idle) // 60000} min" if idle.isdigit() else "?")
+        return (f"PowerSaveMode={psm} bl_power={bl} lys={lys} "
+                f"sidste tastetryk for {sidste} siden")
 
     def _baglys(self, vaerdi: int | None) -> None:
         """Skruer baggrundslyset ned om natten og op igen om morgenen.
