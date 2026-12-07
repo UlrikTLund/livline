@@ -2660,11 +2660,15 @@ def _():
     Ændringen var forsvarlig netop 20.10, fordi dækkenet var pillet af alle
     fire maskiner. Ingen maskine kunne modsige sit eget papir.
 
+    ÆNDRET IGEN 28.10.2026 (v4.99): "Hej" tilføjet som syvende svar, og
+    tasterne flyttet til tastaturdæk v4. Forsvarligt, fordi Ulrik skifter
+    papiret på alle maskiner til v4 og kører dem ens.
+
     FEJLER DENNE PRØVE er spørgsmålet ikke "hvad er de rigtige ord?" men
     "er papiret på maskinerne skiftet først?"."""
     assert lv.DEFAULT_REPLIES == ["Ja", "Nej", "Tak", "Alt er godt",
-                                  "Ikke så godt", "Ring til mig"]
-    assert lv.DEFAULT_KEYS == ["Q", "Z", "D", "Y", "N", "L"]
+                                  "Ikke så godt", "Ring til mig", "Hej"]
+    assert lv.DEFAULT_KEYS == ["Q", "Z", "R", "U", "M", "P", "V"]
     # Der SKAL være et ja og et nej. Det var hele grunden til ændringen, og
     # en senere oprydning må ikke fjerne dem i god tro.
     assert "Ja" in lv.DEFAULT_REPLIES and "Nej" in lv.DEFAULT_REPLIES, \
@@ -4859,6 +4863,163 @@ def _():
         "de rettede værdier står ikke i opstartsbeskeden — så ved " \
         "administrator ikke, at maskinen kører med noget andet end det, " \
         "der står i filen"
+
+
+# ============================================================================
+# 5.00 — maskinen skal sige, hvad den allerede ved (#122, #121, #120, #116)
+# ============================================================================
+
+@proev("10 s efter pauseskærmen sættes strømsparetilstanden — kun hvis GNOME ikke fulgte med (#122)")
+def _():
+    """Fundet på 02, 07.11.2026: pauseskærmen gik af, men GNOME's
+    PowerSaveMode stod stadig på 3, og panelet var sort. Kl. 22 det
+    omvendte. To cron-linjer, der kørte 10 s EFTER appen, holdt 02 i takt i
+    fem uger. Appen gør nu det samme: venter 10 s (ellers kan GNOME's egen
+    overgang overskrive kaldet), MÅLER, og sætter kun, hvis det er forkert.
+    Så ændres intet på maskiner, der virker — og loggen viser, om fejlen
+    stadig findes, ikke bare at rettelsen virkede."""
+    kald, ventet = [], []
+    gammel = lv.subprocess.run
+    def fang(args, **kw):
+        kald.append(list(args))
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    lv.subprocess.run = fang
+    try:
+        for taendt, tilstand, skal_saette in (
+            (True,  "PowerSaveMode=3 bl_power=4", True),   # 02 om morgenen
+            (False, "PowerSaveMode=0 bl_power=0", True),   # 02 om aftenen
+            (True,  "PowerSaveMode=0 bl_power=0", False),  # 01/03/04
+            (False, "PowerSaveMode=3 bl_power=4", False),  # 01/03/04
+            (True,  "PowerSaveMode=? bl_power=?", True),   # kan ikke læses
+        ):
+            kald.clear(); ventet.clear()
+            ns = types.SimpleNamespace()
+            ns.root = types.SimpleNamespace(
+                after=lambda ms, fn: (ventet.append(ms), fn()))
+            ns._skaermtilstand = lambda t=tilstand: t
+            ns._stroemspar = lambda t: lv.LivlineUI._stroemspar(ns, t)
+            ns._efter_pauseskaerm = \
+                lambda t: lv.LivlineUI._efter_pauseskaerm(ns, t)
+            lv.LivlineUI._panel(ns, taendt)
+            assert any("org.gnome.ScreenSaver.SetActive" in k for k in kald), \
+                "pauseskærmen skal stadig sættes som før"
+            assert ventet and ventet[0] == 10_000, \
+                f"strømsparetilstanden tjekkes ikke 10 s efter: {ventet}"
+            psm = [k for k in kald if "PowerSaveMode" in k]
+            if skal_saette:
+                assert len(psm) == 1 and psm[0][-1] == \
+                    ("<int32 0>" if taendt else "<int32 3>"), \
+                    f"{tilstand}: strømsparetilstanden blev ikke rettet"
+            else:
+                assert not psm, \
+                    f"{tilstand}: GNOME fulgte selv med, men appen greb " \
+                    f"alligevel ind — så ændres maskiner, der virker"
+    finally:
+        lv.subprocess.run = gammel
+
+
+@proev("skiftet mellem dag og nat skriver skærmens tilstand i loggen (#122)")
+def _():
+    """Årsagen til 02's fejl er ikke fundet. Loggen skal vise, hvad GNOME,
+    panelet og tastaturet sagde FØR skiftet og 10 s efter pauseskærmen —
+    på alle maskiner — så forskellen kan findes med data i stedet for gæt."""
+    import inspect
+    kilde = inspect.getsource(lv.LivlineUI._skift_skaerm)
+    assert "_skaermtilstand()" in kilde, \
+        "skiftet logger ikke skærmens tilstand før"
+    e = inspect.getsource(lv.LivlineUI._efter_pauseskaerm)
+    assert "fulgte selv med" in e and "fulgte IKKE med" in e, \
+        "mellem-målingen siger ikke, om GNOME fulgte med af sig selv"
+    t = inspect.getsource(lv.LivlineUI._skaermtilstand)
+    assert "PowerSaveMode" in t and "GetIdletime" in t and "bl_power" in t, \
+        "tilstandslinjen mangler strømsparetilstand, tastetryk eller baglys"
+    assert "findall" in t, \
+        "tallet læses med search — så bliver 'uint64' til 64 (#122)"
+
+
+@proev("antallet af ventende opdateringer står med tidspunkt (#121)")
+def _():
+    """05.11 på 03: efter full-upgrade og genstart stod der 102 i /status,
+    login sagde 0. Tallet skrives kun kl. 03:40. Uden tid ligner et gammelt
+    tal et nyt."""
+    hw = ARBEJDE / "hardware.json"
+    gem = hw.read_text() if hw.exists() else None
+    hw.write_text(json.dumps({"batteri": 80, "disk_smart": "PASSED",
+                              "opdateringer": 58}))
+    try:
+        tekst = bot({})._status_text()
+    finally:
+        if gem is None:
+            hw.unlink()
+        else:
+            hw.write_text(gem)
+    linje = [l for l in tekst.splitlines() if "Systemopdateringer" in l]
+    assert linje, "linjen om opdateringer mangler"
+    assert "målt" in linje[0] and "kl." in linje[0], \
+        f"tallet står uden tidspunkt: {linje[0]!r}"
+
+
+@proev("afsenderen får selv besked, når et billede ikke kom igennem (#120)")
+def _():
+    """Den eneste, der kan rette det på to sekunder, er afsenderen. Før gik
+    beskeden kun til administrator, som kan sidde i bilen eller sove."""
+    import inspect
+    kilde = inspect.getsource(lv.BotWorker._on_message)
+    blok = kilde.split("kunne ikke hentes", 1)[1].split("_modtag", 3)[0] \
+        if "kunne ikke hentes" in kilde else ""
+    assert "Billedet kom ikke igennem" in kilde, \
+        "afsenderen får ingen besked, når billedet fejler"
+    assert "context.bot.send_message" in kilde.split(
+        "Billedet kom ikke igennem")[0].rsplit("send_admin", 1)[-1], \
+        "beskeden til afsenderen sendes ikke fra billed-fejlen"
+
+
+@proev("'sidste besked fra familien' forsvinder ikke ud af historikken (#116)")
+def _():
+    """Historikken husker kun de sidste 100. Svarer den ældre ofte med
+    tasterne, skubbes familiens sidste besked ud, og linjen og advarslen
+    'ring til familien' forsvandt — netop når de betød mest. En ny maskine
+    uden historik må heller ikke se ud som en fejl."""
+    from datetime import timedelta
+    hist = ARBEJDE / "historik.json"
+    sf = ARBEJDE / "sidst_fra_familien.txt"
+    gem = {p: (p.read_text() if p.exists() else None) for p in (hist, sf)}
+    try:
+        for p in (hist, sf):
+            if p.exists():
+                p.unlink()
+        # Ny maskine: ingen filer → ingen alarm, men en tydelig linje.
+        t = bot({})._status_text()
+        assert "ingen endnu" in t, \
+            f"en ny maskine uden historik siger ikke 'ingen endnu':\n{t}"
+        assert "Kunne ikke læse historikken" not in t, \
+            "en ny maskine giver falsk alarm om historikken"
+
+        # En familiebesked gemmes → tidspunktet skrives for sig.
+        lv.gem_i_historik(hist, lv.Incoming("Anete", 7, "text", "hej"))
+        assert sf.exists(), "tidspunktet for familiens besked gemmes ikke"
+        foer = sf.read_text()
+        # Egne svar må ikke flytte tidspunktet.
+        lv.gem_i_historik(hist, lv.Incoming("Du", 7, "text", "Ja"), egen=True)
+        assert sf.read_text() == foer, "et eget svar flyttede tidspunktet"
+
+        # 20 dage gammel familiebesked, og 100 egne svar har skubbet den ud.
+        gammel = (lv.datetime.now() - timedelta(days=20)).isoformat()
+        sf.write_text(gammel)
+        hist.write_text(json.dumps([
+            {"navn": "Du", "chat_id": 7, "type": "text", "tekst": "Ja",
+             "fil": None, "tid": lv.datetime.now().isoformat(), "egen": True}
+        ] * 100))
+        t = bot({})._status_text()
+        assert "20 dage siden" in t and "ring til familien" in t, \
+            f"familiens sidste besked forsvandt med historikken:\n{t}"
+    finally:
+        for p, v in gem.items():
+            if v is None:
+                if p.exists():
+                    p.unlink()
+            else:
+                p.write_text(v)
 
 
 print()
